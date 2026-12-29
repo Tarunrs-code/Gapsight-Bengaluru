@@ -1,0 +1,42 @@
+{% extends "base.html" %}{% block title %}Sign in{% endblock %}
+{% block body %}
+<div class="auth">
+  <section class="auth-hero">
+    <div class="brand" style="color:#fff"><span class="logo" aria-hidden="true"></span>GapSight Bengaluru</div>
+    <h1>Report it. Track it. See where the city needs help.</h1>
+    <p>Citizens report public-service problems in their ward. Every ward is coloured by how many problems are still open, so the right level of administration steps in.</p>
+    <div class="zone-demo">
+      <div><i style="background:#2f9e5b"></i><span><b>Green</b> - few open issues. Handled by the ward officer.</span></div>
+      <div><i style="background:#f0891f"></i><span><b>Orange</b> - building up. Still handled by the ward officer.</span></div>
+      <div><i style="background:#d4322b"></i><span><b>Red</b> - serious backlog. Escalated to the city administration.</span></div>
+    </div>
+  </section>
+  <section class="auth-form">
+    <div class="card auth-card">
+      <h2>Sign in</h2>
+      <div class="segmented" role="tablist" aria-label="Choose your login">
+        <button role="tab" data-portal="CITIZEN" aria-selected="true">Citizen</button>
+        <button role="tab" data-portal="LOCAL_ADMIN" aria-selected="false">Ward officer</button>
+        <button role="tab" data-portal="HIGHER_ADMIN" aria-selected="false">City admin</button>
+      </div>
+      <p class="muted small" id="portalHint"></p>
+      <form id="f" novalidate>
+        <label>Email<input type="email" id="email" autocomplete="username" required></label>
+        <label>Password<input type="password" id="pw" autocomplete="current-password" required></label>
+        <button class="btn primary" style="width:100%" id="go">Sign in</button>
+        <p class="form-msg" id="msg" role="alert"></p>
+      </form>
+      <p class="small" id="reg">New here? <a href="/register">Create a citizen account</a></p>
+    </div>
+  </section>
+</div>
+{% endblock %}
+{% block scripts %}<script>
+const hints={CITIZEN:"Report problems and follow their progress.",LOCAL_ADMIN:"Resolve complaints in your assigned wards. Accounts are created by the city administration.",HIGHER_ADMIN:"Manage the whole city, red zones and officers."};
+let portal="CITIZEN";
+function pick(p){portal=p;$$("[data-portal]").forEach(b=>b.setAttribute("aria-selected",b.dataset.portal===p));$("#portalHint").textContent=hints[p];$("#reg").hidden=p!=="CITIZEN";}
+$$("[data-portal]").forEach(b=>b.onclick=()=>pick(b.dataset.portal));pick("CITIZEN");
+$("#f").onsubmit=async e=>{e.preventDefault();const m=$("#msg"),b=$("#go");b.disabled=true;say(m,"Signing in...");
+ try{const u=await api("/api/auth/login",{method:"POST",body:{email:$("#email").value,password:$("#pw").value,portal}});location.href=u.home}
+ catch(err){say(m,err.message,"err")}finally{b.disabled=false}};
+</script>{% endblock %}

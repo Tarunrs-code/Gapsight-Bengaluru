@@ -1,0 +1,26 @@
+{% extends "base.html" %}{% block title %}Create account{% endblock %}
+{% block body %}
+<div class="auth" style="grid-template-columns:1fr">
+  <section class="auth-form"><div class="card auth-card">
+    <a class="brand" href="/"><span class="logo" aria-hidden="true"></span>GapSight Bengaluru</a>
+    <h2 style="margin-top:18px">Create a citizen account</h2>
+    <form id="f" novalidate>
+      <label>Full name<input type="text" id="name" autocomplete="name" required></label>
+      <label>Email<input type="email" id="email" autocomplete="email" required></label>
+      <label>Phone <span class="hint">(optional)</span><input type="tel" id="phone" autocomplete="tel"></label>
+      <label>Your ward <span class="hint">(optional, you can choose per complaint)</span><input type="text" id="ward" list="wardList" placeholder="Start typing a ward name"></label>
+      <datalist id="wardList"></datalist>
+      <label>Password <span class="hint">(8+ characters)</span><input type="password" id="pw" autocomplete="new-password" required></label>
+      <button class="btn primary" style="width:100%">Create account</button>
+      <p class="form-msg" id="msg" role="alert"></p>
+    </form>
+    <p class="small">Already registered? <a href="/">Sign in</a></p>
+  </div></section>
+</div>
+{% endblock %}
+{% block scripts %}<script>
+api("/api/wards").then(w=>{$("#wardList").innerHTML=w.map(x=>`<option value="${esc(x.ward_name)} (${x.ward_id})">`).join("")});
+$("#f").onsubmit=async e=>{e.preventDefault();const m=$("#msg");const w=($("#ward").value.match(/\(?(W\d{3})\)?/)||[])[1]||"";
+ try{await api("/api/auth/register",{method:"POST",body:{name:$("#name").value,email:$("#email").value,phone:$("#phone").value,password:$("#pw").value,ward_id:w}});location.href="/citizen"}
+ catch(err){say(m,err.message,"err")}};
+</script>{% endblock %}

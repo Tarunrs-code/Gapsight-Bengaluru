@@ -1,0 +1,31 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>{% block title %}GapSight{% endblock %} - GapSight Bengaluru</title>
+<link rel="stylesheet" href="/static/vendor/leaflet/leaflet.css">
+<link rel="stylesheet" href="/static/css/app.css">
+{% block head %}{% endblock %}
+</head>
+<body>
+{% block body %}
+<header class="topbar">
+  <a class="brand" href="/"><span class="logo" aria-hidden="true"></span>GapSight <span class="muted" style="font-weight:500">Bengaluru</span></a>
+  <span class="role-pill" id="rolePill"></span>
+  <span class="spacer"></span>
+  <span class="who" id="who"></span>
+  <div class="bell">
+    <button class="btn sm ghost" id="bellBtn" aria-label="Notifications">Alerts</button>
+    <span class="dot" id="bellDot" hidden></span>
+    <div class="menu" id="bellMenu" hidden></div>
+  </div>
+  <button class="btn sm" id="logout">Sign out</button>
+</header>
+<main class="page">{% block content %}{% endblock %}</main>
+<div class="scrim" id="scrim" hidden></div><aside class="drawer" id="drawer" hidden aria-label="Complaint details"></aside>
+{% endblock %}
+<script src="/static/vendor/leaflet/leaflet.js"></script>
+<script src="/static/js/common.js"></script>
+{% block scripts %}{% endblock %}
+</body>
+</html>

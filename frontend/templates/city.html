@@ -1,0 +1,100 @@
+{% extends "base.html" %}{% block title %}City command centre{% endblock %}
+{% block content %}
+<div class="page-head"><div><h1>City command centre</h1><p class="muted">Bengaluru ward zones from open public complaints. Red wards are yours to resolve.</p></div><span class="spacer"></span><a class="btn" href="/api/export/complaints.csv">Export CSV</a></div>
+<div class="kpis" id="kpis"></div>
+<div class="tabs" role="tablist">
+  <button class="tab" role="tab" data-tab="map">Zone map</button>
+  <button class="tab" role="tab" data-tab="complaints">Complaints</button>
+  <button class="tab" role="tab" data-tab="analytics">Analytics</button>
+  <button class="tab" role="tab" data-tab="officers">Ward officers</button>
+  <button class="tab" role="tab" data-tab="settings">Zone rules</button>
+</div>
+
+<section class="panel" id="tab-map">
+  <div class="zonechips" id="chips"></div>
+  <div class="split">
+    <div class="card flush"><div id="zmap" class="map" style="height:640px;border-radius:0"></div></div>
+    <div class="card sidepanel" id="side"></div>
+  </div>
+</section>
+
+<section class="panel" id="tab-complaints" hidden><div class="card flush">
+  <div class="filters">
+    <select id="c_handler"><option value="city">Escalated - with city admin</option><option value="">All complaints</option><option value="ward">With ward officers</option></select>
+    <select id="c_status"><option value="open">Open</option><option value="">All statuses</option><option>Resolved</option><option>Rejected</option></select>
+    <select id="c_priority"><option value="">Any priority</option><option>HIGH</option><option>MEDIUM</option><option>LOW</option></select>
+    <select id="c_category"><option value="">Any category</option></select>
+    <input type="search" id="c_q" placeholder="Search ID, text, ward">
+  </div><div id="clist"></div></div></section>
+
+<section class="panel" id="tab-analytics" hidden><div class="grid g2">
+  <div class="card"><h2>Complaints by category</h2><div id="byCat"></div></div>
+  <div class="card"><h2>Last 30 days</h2><div id="trend"></div></div>
+  <div class="card" style="grid-column:1/-1"><h2>Hottest wards</h2><div id="topWards"></div></div>
+</div></section>
+
+<section class="panel" id="tab-officers" hidden><div class="split">
+  <div class="card flush"><div id="olist"></div></div>
+  <form class="card" id="of"><h2>Add a ward officer</h2>
+    <label>Name<input type="text" id="o_name" required></label><label>Email<input type="email" id="o_email" required></label>
+    <label>Temporary password <span class="hint">(8+ chars)</span><input type="text" id="o_pw" required autocomplete="off"></label>
+    <label>Wards <span class="hint">(hold Ctrl / Cmd to select several)</span><input type="search" id="o_filter" placeholder="Filter wards"><select id="o_wards" multiple size="9"></select></label>
+    <button class="btn primary">Create officer</button><p class="form-msg" id="o_msg" role="status"></p></form>
+</div></section>
+
+<section class="panel" id="tab-settings" hidden><div class="grid g2">
+  <form class="card" id="sf"><h2>When does a ward change colour?</h2>
+    <p class="muted">Every <b>open</b> complaint adds points: <b>HIGH 3</b>, <b>MEDIUM 2</b>, <b>LOW 1</b>. Resolved and rejected complaints stop counting.</p>
+    <div class="row"><label>Orange from (points)<input type="number" id="s_o" min="1" step="1"></label><label>Red from (points)<input type="number" id="s_r" min="2" step="1"></label></div>
+    <div class="callout info">Lowering the red threshold escalates every open complaint in newly-red wards immediately.</div>
+    <button class="btn primary">Save rules</button><p class="form-msg" id="s_msg" role="status"></p></form>
+  <div class="card"><h2>How escalation works</h2><ol><li>Citizens file a complaint against a ward.</li><li>Green and orange wards: the ward officer handles it.</li><li>When a ward reaches red, all its open complaints move to you automatically, and new ones go straight to you.</li><li>You can send a complaint back to the ward officer once the ward cools down.</li></ol></div>
+</div></section>
+{% endblock %}
+{% block scripts %}<script>
+let me, zm, names={}, wardList=[];
+const reloadAll=()=>{loadStats();loadComplaints();zm.refresh().then(updateChips)};
+function updateChips(z=zm.zones){$("#chips").innerHTML=["RED","ORANGE","GREEN"].map(k=>`<span class="chip"><i style="background:${ZONE_COLOUR[k]}"></i>${ZONE_LABEL[k]}: ${z.counts[k]} wards</span>`).join("")+`<span class="chip muted">Orange from ${z.thresholds.orange} pts | Red from ${z.thresholds.red} pts</span>`}
+(async()=>{me=await boot("HIGHER_ADMIN");tabs();
+ wardList=await api("/api/wards");wardList.forEach(w=>names[w.ward_id]=w.ward_name);fillWardSelect();
+ const cats=await api("/api/categories");$("#c_category").innerHTML+=cats.map(c=>`<option>${esc(c)}</option>`).join("");
+ zm=new ZoneMap("zmap",{onSelect:wardPanel});await zm.ready;updateChips();overview();
+ ["c_handler","c_status","c_priority","c_category"].forEach(i=>$("#"+i).onchange=loadComplaints);let t;$("#c_q").oninput=()=>{clearTimeout(t);t=setTimeout(loadComplaints,250)};
+ document.addEventListener("shown",e=>{const k=e.target.dataset.tab;if(k==="map")zm.invalidate();if(k==="officers")loadOfficers();if(k==="settings")loadSettings();if(k==="analytics")loadStats()});
+ loadStats();loadComplaints();})();
+
+async function loadStats(){const s=await api("/api/stats");window.__s=s;
+ const dur=s.avg_resolution_hours==null?"-":(s.avg_resolution_hours<48?Math.round(s.avg_resolution_hours)+" h":(s.avg_resolution_hours/24).toFixed(1)+" d");
+ $("#kpis").innerHTML=[["Total complaints",s.total,""],["Open now",s.open,""],["Escalated to you",s.escalated_open,s.escalated_open?"red":""],["High priority open",s.high_open,s.high_open?"orange":""],["Resolved",s.resolved,"green"],["Avg. time to resolve",dur,""]].map(k=>`<div class="kpi ${k[2]}"><div class="n">${k[1]}</div><div class="l">${k[0]}</div></div>`).join("");
+ const max=Math.max(1,...s.by_category.map(c=>c.total));
+ $("#byCat").innerHTML=s.by_category.length?s.by_category.map(c=>`<div style="margin-bottom:12px"><div class="stat-row" style="border:0;padding:0"><span>${esc(c.category)}</span><b>${c.open} open / ${c.total}</b></div><div class="bar"><i style="width:${c.total/max*100}%"></i></div></div>`).join(""):`<div class="empty">No data yet</div>`;
+ $("#topWards").innerHTML=s.top_wards.length?`<div class="table-wrap"><table><thead><tr><th>Ward</th><th>Zone</th><th>Score</th><th>Open</th><th>Escalated</th><th>Resolved</th></tr></thead><tbody>${s.top_wards.map(w=>`<tr class="click" data-w="${w.ward_id}"><td><b>${esc(w.ward_name)}</b> <span class="muted small">${w.ward_id}</span></td><td>${badge(w.zone,ZONE_LABEL[w.zone])}</td><td>${w.score}</td><td>${w.open}</td><td>${w.escalated_open}</td><td>${w.resolved}</td></tr>`).join("")}</tbody></table></div>`:`<div class="empty">No complaints yet</div>`;
+ $$("#topWards tr.click").forEach(r=>r.onclick=()=>{document.querySelector("[data-tab=map]").click();setTimeout(()=>zm.select(r.dataset.w,true),150)});
+ const days=s.trend,m=Math.max(1,...days.map(d=>d.n)),W=520,H=140,bw=days.length?W/days.length:W;
+ $("#trend").innerHTML=days.length?`<svg viewBox="0 0 ${W} ${H+24}" width="100%" role="img" aria-label="Complaints per day over the last 30 days">${days.map((d,i)=>`<rect x="${i*bw+1}" y="${H-d.n/m*H}" width="${Math.max(2,bw-3)}" height="${d.n/m*H}" rx="2" fill="var(--brand)"><title>${d.day}: ${d.n}</title></rect>`).join("")}<text x="0" y="${H+16}" font-size="11" fill="var(--muted)">${days[0].day}</text><text x="${W}" y="${H+16}" text-anchor="end" font-size="11" fill="var(--muted)">${days[days.length-1].day} (max ${m}/day)</text></svg>`:`<div class="empty">No data yet</div>`}
+
+function overview(){const z=zm.zones.wards;const red=Object.entries(z).filter(([,v])=>v.zone==="RED").sort((a,b)=>b[1].score-a[1].score);
+ const orange=Object.entries(z).filter(([,v])=>v.zone==="ORANGE").sort((a,b)=>b[1].score-a[1].score).slice(0,8);
+ const row=([id,v])=>`<div class="rank" data-w="${id}"><span class="badge b-${v.zone}">${v.score} pts</span><span class="nm">${esc(names[id])}</span><b>${v.open}</b></div>`;
+ $("#side").innerHTML=`<h2>Red zones - your queue</h2>${red.length?red.map(row).join(""):`<p class="muted">No red wards right now.</p>`}<h2 style="margin-top:18px">Orange - watch list</h2>${orange.length?orange.map(row).join(""):`<p class="muted">No orange wards.</p>`}<p class="muted small">Click a ward here or on the map for details.</p>`;
+ $$("#side .rank").forEach(r=>r.onclick=()=>zm.select(r.dataset.w,true))}
+async function wardPanel(id){const v=zm.zones.wards[id];
+ $("#side").innerHTML=`<button class="btn sm ghost" id="back">Back to overview</button><h2>${esc(names[id])} <span class="muted small">${id}</span></h2><p>${badge(v.zone,ZONE_LABEL[v.zone]+" zone")} ${v.zone==="RED"?"- with you":"- ward officer"}</p>
+ <div class="stat-row"><span>Zone score</span><b>${v.score}</b></div><div class="stat-row"><span>Open complaints</span><b>${v.open}</b></div><div class="stat-row"><span>Escalated (open)</span><b>${v.escalated_open}</b></div><div class="stat-row"><span>Resolved</span><b>${v.resolved}</b></div><div class="stat-row"><span>All time</span><b>${v.total}</b></div>
+ <h3 style="margin-top:16px">Open complaints</h3><div id="wc"><p class="muted">Loading...</p></div>`;
+ $("#back").onclick=()=>{zm.select(null);overview()};
+ const rows=await api("/api/complaints?status=open&ward_id="+id);
+ $("#wc").innerHTML=rows.length?rows.slice(0,25).map(c=>`<div class="rank" data-id="${esc(c.public_id)}">${badge(c.priority)}<span class="nm">${esc(c.category)} - ${esc(c.description)}</span>${c.escalated?'<span class="badge b-city">city</span>':""}</div>`).join(""):`<p class="muted">Nothing open in this ward.</p>`;
+ $$("#wc .rank").forEach(r=>r.onclick=()=>openDrawer(r.dataset.id,me,reloadAll))}
+async function loadComplaints(){const rows=await filteredComplaints("c",{handler:$("#c_handler").value});$("#clist").innerHTML=complaintTable(rows);bindRows($("#clist"),id=>openDrawer(id,me,reloadAll))}
+
+async function loadOfficers(){const rows=await api("/api/officers");
+ $("#olist").innerHTML=rows.length?`<div class="table-wrap"><table><thead><tr><th>Officer</th><th>Wards</th><th></th></tr></thead><tbody>${rows.map(o=>`<tr><td><b>${esc(o.name)}</b><br><span class="muted small">${esc(o.email)}</span>${o.active?"":' <span class="badge b-Rejected">disabled</span>'}</td><td class="small">${o.wards.length} wards<div class="clamp muted">${o.wards.map(w=>esc(w.ward_name)).join(", ")}</div></td><td><button class="btn sm" data-a="${o.id}" data-on="${o.active?0:1}">${o.active?"Disable":"Enable"}</button></td></tr>`).join("")}</tbody></table></div>`:`<div class="empty">No ward officers yet.</div>`;
+ $$("[data-a]").forEach(b=>b.onclick=async()=>{await api("/api/officers/"+b.dataset.a,{method:"PATCH",body:{active:b.dataset.on==="1"}});loadOfficers()})}
+function fillWardSelect(f=""){const q=f.toLowerCase(),keep=new Set([...$("#o_wards").selectedOptions].map(o=>o.value));
+ $("#o_wards").innerHTML=wardList.filter(w=>keep.has(w.ward_id)||!q||w.ward_name.toLowerCase().includes(q)||w.ward_id.toLowerCase().includes(q)).map(w=>`<option value="${w.ward_id}" ${keep.has(w.ward_id)?"selected":""}>${esc(w.ward_name)} (${w.ward_id})</option>`).join("")}
+$("#o_filter").oninput=e=>fillWardSelect(e.target.value);
+$("#of").onsubmit=async e=>{e.preventDefault();const m=$("#o_msg");try{await api("/api/officers",{method:"POST",body:{name:$("#o_name").value,email:$("#o_email").value,password:$("#o_pw").value,ward_ids:[...$("#o_wards").selectedOptions].map(o=>o.value)}});say(m,"Officer created. Share the temporary password securely.","ok");$("#of").reset();loadOfficers()}catch(err){say(m,err.message,"err")}};
+async function loadSettings(){const s=await api("/api/settings");$("#s_o").value=s.orange_threshold;$("#s_r").value=s.red_threshold}
+$("#sf").onsubmit=async e=>{e.preventDefault();const m=$("#s_msg");try{const r=await api("/api/settings",{method:"PUT",body:{orange_threshold:+$("#s_o").value,red_threshold:+$("#s_r").value}});say(m,`Saved. ${r.newly_escalated} complaint(s) newly escalated.`,"ok");reloadAll();overview()}catch(err){say(m,err.message,"err")}};
+</script>{% endblock %}

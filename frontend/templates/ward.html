@@ -1,0 +1,48 @@
+{% extends "base.html" %}{% block title %}Ward officer{% endblock %}
+{% block content %}
+<div class="page-head"><div><h1>Ward officer desk</h1><p class="muted">Resolve complaints in your wards. If a ward turns red, its complaints move to the city administration automatically.</p></div></div>
+<div class="kpis" id="kpis"></div>
+<div class="tabs" role="tablist">
+  <button class="tab" role="tab" data-tab="queue">My queue</button>
+  <button class="tab" role="tab" data-tab="esc">With city admin <span class="badge b-city" id="escCount">0</span></button>
+  <button class="tab" role="tab" data-tab="map">My wards map</button>
+</div>
+<section class="panel" id="tab-queue"><div class="card flush">
+  <div class="filters">
+    <select id="q_status"><option value="open">Open</option><option value="">All statuses</option><option>Resolved</option><option>Rejected</option></select>
+    <select id="q_priority"><option value="">Any priority</option><option>HIGH</option><option>MEDIUM</option><option>LOW</option></select>
+    <select id="q_ward_id"><option value="">All my wards</option></select>
+    <input type="search" id="q_q" placeholder="Search ID, text, ward">
+  </div><div id="queue"></div></div></section>
+<section class="panel" id="tab-esc" hidden><div class="callout red">These complaints are with the city administration (their ward turned red, or you escalated them). You can follow progress but not edit them.</div><div class="card flush"><div id="escList"></div></div></section>
+<section class="panel" id="tab-map" hidden><div class="split">
+  <div class="card flush"><div id="zmap" class="map" style="height:600px;border-radius:0"></div></div>
+  <div class="card sidepanel" id="side"><h2>My wards</h2><p class="muted">Click a ward on the map. Wards outside your area are faded.</p><div id="wardRank"></div></div>
+</div></section>
+{% endblock %}
+{% block scripts %}<script>
+let me, zm, wardNames={};
+const reload=()=>{loadAll();zm&&zm.refresh().then(renderSide)};
+(async()=>{me=await boot("LOCAL_ADMIN");tabs();
+ const ws=await api("/api/wards");ws.forEach(w=>wardNames[w.ward_id]=w.ward_name);
+ $("#q_ward_id").innerHTML+=ws.filter(w=>me.wards.includes(w.ward_id)).map(w=>`<option value="${w.ward_id}">${esc(w.ward_name)} (${w.ward_id})</option>`).join("");
+ ["q_status","q_priority","q_ward_id"].forEach(i=>$("#"+i).onchange=loadQueue);let t;$("#q_q").oninput=()=>{clearTimeout(t);t=setTimeout(loadQueue,250)};
+ zm=new ZoneMap("zmap",{scopeOnly:true,onSelect:id=>wardCard(id)});await zm.ready;zm.fitMine();renderSide();
+ document.addEventListener("shown",e=>{if(e.target.dataset.tab==="map"){zm.invalidate();setTimeout(()=>zm.fitMine(),120)}});
+ loadAll();})();
+async function loadAll(){const s=await api("/api/stats");
+ $("#kpis").innerHTML=[["Open complaints",s.open,""],["High priority open",s.high_open,s.high_open?"red":""],["Resolved",s.resolved,"green"],["Avg. time to resolve",s.avg_resolution_hours==null?"-":(s.avg_resolution_hours<48?Math.round(s.avg_resolution_hours)+" h":(s.avg_resolution_hours/24).toFixed(1)+" d"),""],["With city admin",s.escalated_open,s.escalated_open?"orange":""]].map(k=>`<div class="kpi ${k[2]}"><div class="n">${k[1]}</div><div class="l">${k[0]}</div></div>`).join("");
+ $("#escCount").textContent=s.escalated_open;loadQueue();loadEsc()}
+async function loadQueue(){const rows=await filteredComplaints("q",{handler:"ward"});$("#queue").innerHTML=complaintTable(rows);bindRows($("#queue"),id=>openDrawer(id,me,reload))}
+async function loadEsc(){const rows=await api("/api/complaints?status=open&handler=city");$("#escList").innerHTML=complaintTable(rows);bindRows($("#escList"),id=>openDrawer(id,me,reload))}
+function renderSide(){const z=zm.zones.wards;const mine=Object.entries(z).filter(([,v])=>v.mine).sort((a,b)=>b[1].score-a[1].score).slice(0,40);
+ $("#wardRank").innerHTML=mine.map(([id,v])=>`<div class="rank" data-w="${id}"><span class="badge b-${v.zone}">${ZONE_LABEL[v.zone]}</span><span class="nm">${esc(wardNames[id]||id)}</span><b>${v.open}</b></div>`).join("");
+ $$("#wardRank .rank").forEach(r=>r.onclick=()=>zm.select(r.dataset.w,true))}
+function wardCard(id){const v=zm.zones.wards[id];if(!v||v.mine===false)return;
+ $("#side").innerHTML=`<button class="btn sm ghost" onclick="renderSide2()">Back</button><h2>${esc(wardNames[id])} <span class="muted small">${id}</span></h2><p>${badge(v.zone,ZONE_LABEL[v.zone]+" zone")}</p>
+ <div class="stat-row"><span>Zone score</span><b>${v.score}</b></div><div class="stat-row"><span>Open complaints</span><b>${v.open}</b></div><div class="stat-row"><span>With city admin</span><b>${v.escalated_open}</b></div><div class="stat-row"><span>Resolved</span><b>${v.resolved}</b></div>
+ <p class="muted small">Red at ${zm.zones.thresholds.red}, orange at ${zm.zones.thresholds.orange}. HIGH counts 3, MEDIUM 2, LOW 1.</p>
+ <button class="btn primary" id="seeQ">Show this ward's queue</button>`;
+ $("#seeQ").onclick=()=>{$("#q_ward_id").value=id;document.querySelector('[data-tab=queue]').click();loadQueue()}}
+window.renderSide2=()=>{$("#side").innerHTML=`<h2>My wards</h2><div id="wardRank"></div>`;renderSide()};
+</script>{% endblock %}

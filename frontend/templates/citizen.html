@@ -1,0 +1,71 @@
+{% extends "base.html" %}{% block title %}Report an issue{% endblock %}
+{% block content %}
+<div class="page-head"><div><h1>Your ward, your voice</h1><p class="muted">Report a public-service problem. The ward officer sees it right away; if the ward becomes a red zone, the city administration takes over.</p></div></div>
+<div class="tabs" role="tablist">
+  <button class="tab" role="tab" data-tab="report">Report an issue</button>
+  <button class="tab" role="tab" data-tab="mine">My complaints <span class="badge b-Submitted" id="mineCount">0</span></button>
+  <button class="tab" role="tab" data-tab="zones">Bengaluru zones</button>
+</div>
+
+<section class="panel" id="tab-report">
+ <div class="split">
+  <form class="card" id="cf" novalidate>
+    <h2>What is the problem?</h2>
+    <div class="row">
+      <label>Category<select id="cat" required></select></label>
+      <label>Ward<input type="text" id="ward" list="wardList" placeholder="Type or pick on the map" required></label>
+    </div>
+    <datalist id="wardList"></datalist>
+    <label>Describe the issue <span class="hint">(what, where, since when)</span><textarea id="desc" maxlength="2000" required></textarea></label>
+    <label>Landmark or street <span class="hint">(optional)</span><input type="text" id="loc" maxlength="250"></label>
+    <label>Photo <span class="hint">(optional, PNG / JPG / WEBP, up to 8 MB)</span><input type="file" id="photo" accept="image/png,image/jpeg,image/webp"></label>
+    <div class="row" style="align-items:center"><button class="btn primary" id="send">Submit complaint</button><button type="button" class="btn" id="gps">Use my location</button></div>
+    <p class="form-msg" id="msg" role="alert"></p>
+    <div id="result"></div>
+  </form>
+  <div class="card flush"><div id="pickMap" class="map" style="height:520px;border-radius:0"></div>
+    <div style="padding:12px 16px" class="small muted" id="pickInfo">Tip: click the map to set the ward and exact spot. Colours show how busy each ward is.</div></div>
+ </div>
+</section>
+
+<section class="panel" id="tab-mine" hidden><div id="mineList" class="grid"></div></section>
+
+<section class="panel" id="tab-zones" hidden>
+  <div class="zonechips" id="chips"></div>
+  <div class="card flush"><div id="zoneMap" class="map" style="height:600px;border-radius:0"></div></div>
+</section>
+{% endblock %}
+{% block scripts %}<script>
+let me, wards=[], pick=null, marker=null, pickMap, zoneMap;
+function wardLabel(w){return `${w.ward_name} (${w.ward_id})`}
+function setWard(id){const w=wards.find(x=>x.ward_id===id);if(w){$("#ward").value=wardLabel(w);}}
+function wardId(){const t=$("#ward").value;const m=t.match(/\((W\d{3})\)/)||t.match(/^(W\d{3})$/i);return m?m[1].toUpperCase():(wards.find(w=>w.ward_name.toLowerCase()===t.trim().toLowerCase())||{}).ward_id||""}
+(async()=>{
+  me=await boot("CITIZEN"); tabs();
+  const [cats,ws]=await Promise.all([api("/api/categories"),api("/api/wards")]); wards=ws;
+  $("#cat").innerHTML=`<option value="">Choose...</option>`+cats.map(c=>`<option>${esc(c)}</option>`).join("");
+  $("#wardList").innerHTML=ws.map(w=>`<option value="${esc(wardLabel(w))}">`).join("");
+  if(me.ward_id) setWard(me.ward_id);
+  pickMap=new ZoneMap("pickMap",{legend:false,onPick:(id,ll)=>{setWard(id);pick=ll;if(marker)marker.remove();marker=L.marker(ll).addTo(pickMap.map);$("#pickInfo").textContent="Selected: "+wardLabel(wards.find(w=>w.ward_id===id))}});
+  zoneMap=new ZoneMap("zoneMap"); await zoneMap.ready;
+  const c=zoneMap.zones.counts; $("#chips").innerHTML=["RED","ORANGE","GREEN"].map(z=>`<span class="chip"><i style="background:${ZONE_COLOUR[z]}"></i>${ZONE_LABEL[z]}: ${c[z]} wards</span>`).join("");
+  document.addEventListener("shown",e=>{if(e.target.dataset.tab==="zones")zoneMap.invalidate();if(e.target.dataset.tab==="report")pickMap.invalidate();if(e.target.dataset.tab==="mine")loadMine()});
+  loadMine();
+})();
+$("#gps").onclick=()=>{if(!navigator.geolocation)return say($("#msg"),"Location is not available in this browser","err");
+ navigator.geolocation.getCurrentPosition(async p=>{try{const w=await api(`/api/wards/locate?lat=${p.coords.latitude}&lng=${p.coords.longitude}`);setWard(w.ward_id);pick={lat:p.coords.latitude,lng:p.coords.longitude};if(marker)marker.remove();marker=L.marker(pick).addTo(pickMap.map);pickMap.map.setView(pick,14);say($("#msg"),"Ward detected: "+w.ward_name,"ok")}catch(e){say($("#msg"),e.message,"err")}},()=>say($("#msg"),"Could not get your location. Pick the ward on the map.","err"))};
+$("#cf").onsubmit=async e=>{e.preventDefault();const m=$("#msg"),b=$("#send");
+ const fd=new FormData();fd.set("category",$("#cat").value);fd.set("description",$("#desc").value);fd.set("location_text",$("#loc").value);
+ const id=wardId();if(id)fd.set("ward_id",id);if(pick){fd.set("lat",pick.lat??pick.lat);fd.set("lng",pick.lng)}
+ if($("#photo").files[0])fd.set("photo",$("#photo").files[0]);
+ b.disabled=true;say(m,"Submitting...");
+ try{const r=await api("/api/complaints",{method:"POST",body:fd});say(m,"");$("#cf").reset();if(me.ward_id)setWard(me.ward_id);pick=null;if(marker)marker.remove();
+  $("#result").innerHTML=`<div class="callout ok"><b>Complaint ${esc(r.id)} submitted.</b><br>Ward zone: ${badge(r.ward_zone,ZONE_LABEL[r.ward_zone])} - handled by <b>${esc(r.handled_by)}</b>. Suggested priority: ${badge(r.suggested_priority)}. You will get an alert when the status changes.</div>`;
+  loadMine();zoneMap.refresh();pickMap.refresh()}
+ catch(err){say(m,err.message,"err")}finally{b.disabled=false}};
+async function loadMine(){const rows=await api("/api/complaints");$("#mineCount").textContent=rows.length;
+ $("#mineList").innerHTML=rows.length?rows.map(c=>`<article class="card"><div class="row" style="align-items:center"><div><b>${esc(c.public_id)}</b> - ${esc(c.category)}<div class="muted small">${esc(c.ward_name)} | ${fmtDate(c.created_at)}</div></div><div style="text-align:right">${badge(c.status)} ${handlerBadge(c)}</div></div>
+  <p class="clamp">${esc(c.description)}</p><button class="btn sm" data-t="${esc(c.public_id)}">View progress</button> ${c.status==="Resolved"?`<button class="btn sm" data-r="${esc(c.public_id)}">Not fixed - reopen</button>`:""}<div id="t-${esc(c.public_id)}"></div></article>`).join(""):`<div class="card empty">You have not reported anything yet.</div>`;
+ $$("[data-t]").forEach(b=>b.onclick=async()=>{const box=$("#t-"+b.dataset.t);if(box.innerHTML){box.innerHTML="";return}const d=await api("/api/complaints/"+b.dataset.t);box.innerHTML=(d.escalated?`<div class="callout red">Escalated to the city administration: ${esc(d.escalation_reason||"")}</div>`:"")+timelineHTML(d.events)+(d.resolution_note?`<div class="callout ok"><b>Resolution:</b> ${esc(d.resolution_note)}</div>`:"")});
+ $$("[data-r]").forEach(b=>b.onclick=async()=>{try{await api(`/api/complaints/${b.dataset.r}/reopen`,{method:"POST",body:{}});toast("Complaint reopened");loadMine()}catch(e){toast(e.message)}})}
+</script>{% endblock %}

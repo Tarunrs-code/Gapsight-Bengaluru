@@ -1,0 +1,301 @@
+import os
+import uuid
+
+from flask import Blueprint, current_app, jsonify, request, send_file
+from werkzeug.utils import secure_filename
+
+from backend.db import now
+from backend.routes.auth import assigned_wards, audit, login_required
+from backend.services import zones
+from backend.services.triage import CATEGORIES, suggest_priority
+
+complaints_bp = Blueprint("complaints", __name__)
+STATUSES = ("Submitted", "Under Review", "In Progress", "Resolved", "Rejected", "Reopened")
+PRIORITIES = ("HIGH", "MEDIUM", "LOW")
+ADMINS = ("LOCAL_ADMIN", "HIGHER_ADMIN")
+
+
+def handler_of(c):
+    return "City administration" if c["escalated"] else "Ward officer"
+
+
+def shape_row(r, user, conn):
+    d = dict(r)
+    d["handler"] = handler_of(r)
+    d["can_edit"] = can_edit(conn, user, r)
+    d["has_photo"] = bool(r["photo"])
+    d.pop("photo", None)
+    if user["role"] != "HIGHER_ADMIN":
+        d.pop("citizen_id", None)
+        if user["role"] == "CITIZEN":
+            d.pop("citizen_name", None)
+    return d
+
+
+def can_edit(conn, user, c):
+    if user["role"] == "HIGHER_ADMIN":
+        return True
+    if user["role"] == "LOCAL_ADMIN":
+        # A ward officer works only on non-escalated complaints inside their wards.
+        return (not c["escalated"]) and c["ward_id"] in assigned_wards(conn, user["id"])
+    return False
+
+
+def can_view(conn, user, c):
+    if user["role"] == "HIGHER_ADMIN":
+        return True
+    if user["role"] == "LOCAL_ADMIN":
+        return c["ward_id"] in assigned_wards(conn, user["id"])
+    return c["citizen_id"] == user["id"]
+
+
+SELECT = """SELECT c.id,c.citizen_id,c.public_id,c.ward_id,w.ward_name,c.category,c.description,c.location_text,c.lat,c.lng,
+    c.suggested_priority,c.priority,c.status,c.escalated,c.escalated_at,c.escalation_reason,c.resolution_note,
+    c.created_at,c.updated_at,c.resolved_at,c.photo,c.is_demo,u.name AS citizen_name
+    FROM complaints c JOIN wards w ON w.ward_id=c.ward_id JOIN users u ON u.id=c.citizen_id"""
+
+
+@complaints_bp.get("/categories")
+def categories():
+    return jsonify(CATEGORIES)
+
+
+@complaints_bp.post("/complaints")
+@login_required("CITIZEN")
+def create(conn, user):
+    data = request.form if request.form else (request.get_json(silent=True) or {})
+    category = str(data.get("category", "")).strip()
+    description = str(data.get("description", "")).strip()
+    ward_id = str(data.get("ward_id", "")).strip()
+    lat, lng = data.get("lat") or None, data.get("lng") or None
+    try:
+        lat = float(lat) if lat is not None else None
+        lng = float(lng) if lng is not None else None
+    except ValueError:
+        return jsonify({"error": "Invalid location"}), 400
+    if category not in CATEGORIES:
+        return jsonify({"error": "Choose a category"}), 400
+    if len(description) < 15:
+        return jsonify({"error": "Please describe the issue in at least 15 characters"}), 400
+    if len(description) > 2000:
+        return jsonify({"error": "Description is too long (max 2000 characters)"}), 400
+    if lat is not None and lng is not None and not ward_id:
+        ward_id = current_app.wards.locate(lat, lng) or ""
+        if not ward_id:
+            return jsonify({"error": "That location is outside Bengaluru's BBMP wards. Pick the ward manually."}), 400
+    if not conn.execute("SELECT 1 FROM wards WHERE ward_id=?", (ward_id,)).fetchone():
+        return jsonify({"error": "Choose the ward where the issue is"}), 400
+
+    photo = None
+    upload = request.files.get("photo")
+    if upload and upload.filename:
+        head = upload.stream.read(16)
+        upload.stream.seek(0)
+        ok = head.startswith(b"\x89PNG\r\n\x1a\n") or head.startswith(b"\xff\xd8\xff") or \
+            (head.startswith(b"RIFF") and head[8:12] == b"WEBP")
+        if not ok:
+            return jsonify({"error": "Photo must be a PNG, JPG or WEBP image"}), 400
+        ext = {b"\x89": ".png", b"\xff": ".jpg", b"R": ".webp"}[head[:1]]
+        os.makedirs(current_app.config["UPLOAD_DIR"], exist_ok=True)
+        photo = secure_filename(uuid.uuid4().hex + ext)
+        upload.save(os.path.join(current_app.config["UPLOAD_DIR"], photo))
+
+    priority, hits = suggest_priority(description, category)
+    ts, public_id = now(), "GS-" + uuid.uuid4().hex[:8].upper()
+    cur = conn.execute(
+        """INSERT INTO complaints(public_id,citizen_id,ward_id,category,description,location_text,lat,lng,photo,
+           suggested_priority,priority,created_at,updated_at) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?)""",
+        (public_id, user["id"], ward_id, category, description, str(data.get("location_text", ""))[:250],
+         lat, lng, photo, priority, priority, ts, ts))
+    cid = cur.lastrowid
+    conn.execute("INSERT INTO complaint_events(complaint_id,actor_id,kind,to_status,note,created_at) VALUES(?,?,?,?,?,?)",
+                 (cid, user["id"], "created", "Submitted", "Complaint submitted", ts))
+    for a in conn.execute("SELECT user_id FROM ward_assignments WHERE ward_id=?", (ward_id,)):
+        zones.notify(conn, a["user_id"], "New complaint", "%s: %s" % (public_id, category), cid)
+    escalated = zones.refresh_ward(conn, ward_id)
+    conn.commit()
+    row = conn.execute("SELECT escalated FROM complaints WHERE id=?", (cid,)).fetchone()
+    zone, score = zones.ward_zone(conn, ward_id)
+    return jsonify({"id": public_id, "ward_id": ward_id, "suggested_priority": priority, "indicators": hits,
+                    "handled_by": "City administration" if row["escalated"] else "Ward officer",
+                    "ward_zone": zone}), 201
+
+
+@complaints_bp.get("/complaints")
+@login_required("CITIZEN", *ADMINS)
+def list_complaints(conn, user):
+    where, params = [], []
+    if user["role"] == "CITIZEN":
+        where.append("c.citizen_id=?")
+        params.append(user["id"])
+    elif user["role"] == "LOCAL_ADMIN":
+        wards = assigned_wards(conn, user["id"])
+        if not wards:
+            return jsonify([])
+        where.append("c.ward_id IN (%s)" % ",".join("?" * len(wards)))
+        params += sorted(wards)
+    a = request.args
+    if a.get("status") == "open":
+        where.append("c.status IN ('Submitted','Under Review','In Progress','Reopened')")
+    elif a.get("status") in STATUSES:
+        where.append("c.status=?")
+        params.append(a["status"])
+    if a.get("category"):
+        where.append("c.category=?")
+        params.append(a["category"])
+    if a.get("ward_id"):
+        where.append("c.ward_id=?")
+        params.append(a["ward_id"])
+    if a.get("priority") in PRIORITIES:
+        where.append("c.priority=?")
+        params.append(a["priority"])
+    if a.get("handler") == "city":
+        where.append("c.escalated=1")
+    elif a.get("handler") == "ward":
+        where.append("c.escalated=0")
+    if a.get("q"):
+        where.append("(c.public_id LIKE ? OR c.description LIKE ? OR w.ward_name LIKE ?)")
+        params += ["%" + a["q"] + "%"] * 3
+    sql = SELECT + (" WHERE " + " AND ".join(where) if where else "")
+    sql += " ORDER BY c.escalated DESC, CASE c.priority WHEN 'HIGH' THEN 0 WHEN 'MEDIUM' THEN 1 ELSE 2 END, c.created_at DESC LIMIT 500"
+    if user["role"] == "CITIZEN":
+        sql = sql.replace("c.escalated DESC, ", "").replace("CASE c.priority WHEN 'HIGH' THEN 0 WHEN 'MEDIUM' THEN 1 ELSE 2 END, ", "")
+    rows = conn.execute(sql, params).fetchall()
+    return jsonify([shape_row(r, user, conn) for r in rows])
+
+
+def _fetch(conn, public_id):
+    return conn.execute(SELECT + " WHERE c.public_id=?", (public_id,)).fetchone()
+
+
+@complaints_bp.get("/complaints/<public_id>")
+@login_required("CITIZEN", *ADMINS)
+def detail(conn, user, public_id):
+    c = _fetch(conn, public_id)
+    if not c or not can_view(conn, user, c):
+        return jsonify({"error": "Complaint not found"}), 404
+    d = shape_row(c, user, conn)
+    d["events"] = [dict(e) for e in conn.execute(
+        """SELECT e.kind,e.from_status,e.to_status,e.note,e.created_at,
+           COALESCE(u.name,'System') AS actor FROM complaint_events e
+           LEFT JOIN users u ON u.id=e.actor_id WHERE e.complaint_id=? ORDER BY e.id""", (c["id"],))]
+    return jsonify(d)
+
+
+@complaints_bp.patch("/complaints/<public_id>")
+@login_required(*ADMINS)
+def update(conn, user, public_id):
+    c = _fetch(conn, public_id)
+    if not c or not can_view(conn, user, c):
+        return jsonify({"error": "Complaint not found"}), 404
+    if not can_edit(conn, user, c):
+        return jsonify({"error": "This complaint was escalated to the city administration. Only they can update it."}), 403
+    p = request.get_json(silent=True) or {}
+    status = p.get("status", c["status"])
+    priority = p.get("priority", c["priority"])
+    note = str(p.get("note", "")).strip()[:1000]
+    if status not in STATUSES or priority not in PRIORITIES:
+        return jsonify({"error": "Invalid status or priority"}), 400
+    if status in ("Resolved", "Rejected") and len(note) < 5:
+        return jsonify({"error": "Add a short note explaining the resolution or rejection"}), 400
+    ts = now()
+    resolved_at = ts if status == "Resolved" else None
+    conn.execute("""UPDATE complaints SET status=?,priority=?,updated_at=?,resolved_at=?,
+                    resolution_note=COALESCE(?,resolution_note) WHERE id=?""",
+                 (status, priority, ts, resolved_at, note if status in ("Resolved", "Rejected") else None, c["id"]))
+    if status != c["status"]:
+        conn.execute("INSERT INTO complaint_events(complaint_id,actor_id,kind,from_status,to_status,note,created_at) VALUES(?,?,?,?,?,?,?)",
+                     (c["id"], user["id"], "status", c["status"], status, note, ts))
+        zones.notify(conn, c["citizen_id"], "Complaint update", "%s is now %s" % (c["public_id"], status), c["id"])
+    if priority != c["priority"]:
+        conn.execute("INSERT INTO complaint_events(complaint_id,actor_id,kind,note,created_at) VALUES(?,?,?,?,?)",
+                     (c["id"], user["id"], "priority", "Priority changed %s -> %s" % (c["priority"], priority), ts))
+    audit(conn, "complaint.update", "%s %s/%s" % (public_id, status, priority))
+    zones.refresh_ward(conn, c["ward_id"])
+    conn.commit()
+    return jsonify(shape_row(_fetch(conn, public_id), user, conn))
+
+
+@complaints_bp.post("/complaints/<public_id>/escalation")
+@login_required(*ADMINS)
+def escalation(conn, user, public_id):
+    """Ward officers can escalate manually; only the city admin can return a complaint."""
+    c = _fetch(conn, public_id)
+    if not c or not can_view(conn, user, c):
+        return jsonify({"error": "Complaint not found"}), 404
+    p = request.get_json(silent=True) or {}
+    action = p.get("action")
+    note = str(p.get("note", "")).strip()[:500]
+    ts = now()
+    if action == "escalate":
+        if c["escalated"]:
+            return jsonify({"error": "Already escalated"}), 400
+        if len(note) < 5:
+            return jsonify({"error": "Add a reason for escalating"}), 400
+        conn.execute("UPDATE complaints SET escalated=1,escalated_at=?,escalation_reason=?,updated_at=? WHERE id=?",
+                     (ts, "Escalated manually: " + note, ts, c["id"]))
+        kind = "escalated"
+        for u in conn.execute("SELECT id FROM users WHERE role='HIGHER_ADMIN' AND active=1"):
+            zones.notify(conn, u["id"], "Complaint escalated", "%s escalated by %s" % (c["public_id"], user["name"]), c["id"])
+    elif action == "return":
+        if user["role"] != "HIGHER_ADMIN":
+            return jsonify({"error": "Only the city administration can return a complaint"}), 403
+        if not c["escalated"]:
+            return jsonify({"error": "Complaint is not escalated"}), 400
+        conn.execute("UPDATE complaints SET escalated=0,escalated_at=NULL,escalation_reason=NULL,updated_at=? WHERE id=?", (ts, c["id"]))
+        kind = "returned"
+        note = note or "Returned to ward officer"
+    else:
+        return jsonify({"error": "action must be escalate or return"}), 400
+    conn.execute("INSERT INTO complaint_events(complaint_id,actor_id,kind,note,created_at) VALUES(?,?,?,?,?)",
+                 (c["id"], user["id"], kind, note, ts))
+    audit(conn, "complaint." + action, public_id)
+    conn.commit()
+    return jsonify(shape_row(_fetch(conn, public_id), user, conn))
+
+
+@complaints_bp.post("/complaints/<public_id>/reopen")
+@login_required("CITIZEN")
+def reopen(conn, user, public_id):
+    c = _fetch(conn, public_id)
+    if not c or not can_view(conn, user, c):
+        return jsonify({"error": "Complaint not found"}), 404
+    if c["status"] != "Resolved":
+        return jsonify({"error": "Only resolved complaints can be reopened"}), 400
+    note = str((request.get_json(silent=True) or {}).get("note", "")).strip()[:500] or "Citizen says the issue is not fixed"
+    ts = now()
+    conn.execute("UPDATE complaints SET status='Reopened',resolved_at=NULL,updated_at=? WHERE id=?", (ts, c["id"]))
+    conn.execute("INSERT INTO complaint_events(complaint_id,actor_id,kind,from_status,to_status,note,created_at) VALUES(?,?,?,?,?,?,?)",
+                 (c["id"], user["id"], "status", "Resolved", "Reopened", note, ts))
+    for a in conn.execute("SELECT user_id FROM ward_assignments WHERE ward_id=?", (c["ward_id"],)):
+        zones.notify(conn, a["user_id"], "Complaint reopened", c["public_id"], c["id"])
+    zones.refresh_ward(conn, c["ward_id"])
+    conn.commit()
+    return jsonify(shape_row(_fetch(conn, public_id), user, conn))
+
+
+@complaints_bp.get("/complaints/<public_id>/photo")
+@login_required("CITIZEN", *ADMINS)
+def photo(conn, user, public_id):
+    c = _fetch(conn, public_id)
+    if not c or not can_view(conn, user, c) or not c["photo"]:
+        return jsonify({"error": "Not found"}), 404
+    path = os.path.join(current_app.config["UPLOAD_DIR"], os.path.basename(c["photo"]))
+    if not os.path.isfile(path):
+        return jsonify({"error": "Not found"}), 404
+    return send_file(path, conditional=True)
+
+
+@complaints_bp.get("/notifications")
+@login_required("CITIZEN", *ADMINS)
+def notifications(conn, user):
+    rows = conn.execute("SELECT id,title,message,complaint_id,is_read,created_at FROM notifications WHERE user_id=? ORDER BY id DESC LIMIT 50", (user["id"],))
+    return jsonify([dict(r) for r in rows])
+
+
+@complaints_bp.post("/notifications/read")
+@login_required("CITIZEN", *ADMINS)
+def mark_read(conn, user):
+    conn.execute("UPDATE notifications SET is_read=1 WHERE user_id=?", (user["id"],))
+    conn.commit()
+    return jsonify({"ok": True})
