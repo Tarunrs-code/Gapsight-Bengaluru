@@ -67,6 +67,7 @@ Rising hotspots (last 7 days)|ಹೆಚ್ಚುತ್ತಿರುವ ಸಮಸ�
 Export CSV|CSV ಡೌನ್‌ಲೋಡ್|CSV डाउनलोड
 Add a ward officer|ವಾರ್ಡ್ ಅಧಿಕಾರಿ ಸೇರಿಸಿ|वार्ड अधिकारी जोड़ें
 Create officer|ಅಧಿಕಾರಿ ರಚಿಸಿ|अधिकारी बनाएँ
+Irrelevant photo|ಸಂಬಂಧವಿಲ್ಲದ ಫೋಟೋ|असंबंधित फ़ोटो
 Save rules|ನಿಯಮ ಉಳಿಸಿ|नियम सहेजें
 Roads & potholes|ರಸ್ತೆ ಮತ್ತು ಗುಂಡಿಗಳು|सड़क और गड्ढे
 Water supply|ನೀರು ಸರಬರಾಜು|जल आपूर्ति

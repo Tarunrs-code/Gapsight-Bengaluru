@@ -121,6 +121,8 @@ def create(conn, user):
         (public_id, user["id"], ward_id, category, description, str(data.get("location_text", ""))[:250],
          lat, lng, photo, priority, priority, ts, ts))
     cid = cur.lastrowid
+    irrelevant = bool(photo and result and result.get("photo_matches") is False)
+    reason = "Irrelevant photo: it does not show the reported problem (AI check)."
     conn.execute("INSERT INTO complaint_events(complaint_id,actor_id,kind,to_status,note,created_at) VALUES(?,?,?,?,?,?)",
                  (cid, user["id"], "created", "Submitted", "Complaint submitted", ts))
     if result:
@@ -128,13 +130,17 @@ def create(conn, user):
                      (cid, "ai", ai.officer_note(result, [o["id"] for o in others], bool(photo)), ts))
     for a in conn.execute("SELECT user_id FROM ward_assignments WHERE ward_id=?", (ward_id,)):
         zones.notify(conn, a["user_id"], "New complaint", "%s: %s" % (public_id, category), cid)
+    if irrelevant:
+        conn.execute("UPDATE complaints SET status='Rejected',resolution_note=? WHERE id=?", (reason, cid))
+        conn.execute("INSERT INTO complaint_events(complaint_id,kind,from_status,to_status,note,created_at) VALUES(?,?,?,?,?,?)",
+                     (cid, "status", "Submitted", "Rejected", reason, ts))
     escalated = zones.refresh_ward(conn, ward_id)
     conn.commit()
     row = conn.execute("SELECT escalated FROM complaints WHERE id=?", (cid,)).fetchone()
     zone, score = zones.ward_zone(conn, ward_id)
     return jsonify({"id": public_id, "ward_id": ward_id, "suggested_priority": priority, "indicators": hits,
                     "handled_by": "City administration" if row["escalated"] else "Ward officer",
-                    "ward_zone": zone}), 201
+                    "ward_zone": zone, "rejected_reason": reason if irrelevant else None}), 201
 
 
 @complaints_bp.get("/complaints")
@@ -152,7 +158,8 @@ def list_complaints(conn, user):
         params += sorted(wards)
     a = request.args
     if a.get("status") == "open":
-        where.append("c.status IN ('Submitted','Under Review','In Progress','Reopened')")
+        where.append("(c.status IN ('Submitted','Under Review','In Progress','Reopened') "
+                     "OR (c.status='Rejected' AND c.resolution_note LIKE 'Irrelevant photo%'))")
     elif a.get("status") in STATUSES:
         where.append("c.status=?")
         params.append(a["status"])

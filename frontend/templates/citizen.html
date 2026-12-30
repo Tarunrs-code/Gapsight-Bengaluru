@@ -60,7 +60,8 @@ $("#cf").onsubmit=async e=>{e.preventDefault();const m=$("#msg"),b=$("#send");
  if($("#photo").files[0])fd.set("photo",$("#photo").files[0]);
  b.disabled=true;say(m,"Submitting...");
  try{const r=await api("/api/complaints",{method:"POST",body:fd});say(m,"");$("#cf").reset();if(me.ward_id)setWard(me.ward_id);pick=null;if(marker)marker.remove();
-  $("#result").innerHTML=`<div class="callout ok"><b>Complaint ${esc(r.id)} submitted.</b><br>Ward zone: ${badge(r.ward_zone,ZONE_LABEL[r.ward_zone])} - handled by <b>${esc(r.handled_by)}</b>. Suggested priority: ${badge(r.suggested_priority)}. You will get an alert when the status changes.</div>`;
+  if(r.rejected_reason) $("#result").innerHTML=`<div class="callout"><b>Complaint ${esc(r.id)} rejected.</b><br>${esc(r.rejected_reason)} Please submit again with a photo of the problem.</div>`;
+  else $("#result").innerHTML=`<div class="callout ok"><b>Complaint ${esc(r.id)} submitted.</b><br>Ward zone: ${badge(r.ward_zone,ZONE_LABEL[r.ward_zone])} - handled by <b>${esc(r.handled_by)}</b>. Suggested priority: ${badge(r.suggested_priority)}. You will get an alert when the status changes.</div>`;
   loadMine();zoneMap.refresh();pickMap.refresh()}
  catch(err){say(m,err.message,"err")}finally{b.disabled=false}};
 async function loadMine(){const rows=await api("/api/complaints");$("#mineCount").textContent=rows.length;
