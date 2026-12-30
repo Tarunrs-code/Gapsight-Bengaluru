@@ -22,11 +22,20 @@ Reply with ONLY a JSON object with these keys:
 def _call(key, system, parts):
     body = json.dumps({"systemInstruction": {"parts": [{"text": system}]},
                        "contents": [{"role": "user", "parts": parts}]}).encode()
-    req = urllib.request.Request(
-        "https://generativelanguage.googleapis.com/v1beta/models/%s:generateContent" % MODEL,
-        data=body, headers={"x-goog-api-key": key, "content-type": "application/json"})
-    with urllib.request.urlopen(req, timeout=20) as r:
-        reply = json.load(r)
+    # If one model is busy (503) or out of quota (429), try the backup one.
+    models = [MODEL, "gemini-3.1-flash-lite"]
+    for n, model in enumerate(models):
+        req = urllib.request.Request(
+            "https://generativelanguage.googleapis.com/v1beta/models/%s:generateContent" % model,
+            data=body, headers={"x-goog-api-key": key, "content-type": "application/json"})
+        try:
+            with urllib.request.urlopen(req, timeout=12) as r:
+                reply = json.load(r)
+            break
+        except OSError as e:  # HTTP errors and timeouts
+            if n == len(models) - 1 or getattr(e, "code", 503) not in (429, 500, 503):
+                raise
+            logging.warning("%s unavailable, trying backup model", model)
     return "".join(p.get("text", "") for p in reply["candidates"][0]["content"]["parts"]
                    if not p.get("thought")).strip()
 

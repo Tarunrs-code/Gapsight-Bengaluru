@@ -1,6 +1,7 @@
 import os
 import uuid
 
+
 from flask import Blueprint, current_app, jsonify, request, send_file
 from werkzeug.utils import secure_filename
 
@@ -8,6 +9,7 @@ from backend.db import now
 from backend.routes.auth import assigned_wards, audit, login_required
 from backend.services import ai, zones
 from backend.services.triage import CATEGORIES, suggest_priority
+from backend.services import photo_check
 
 complaints_bp = Blueprint("complaints", __name__)
 STATUSES = ("Submitted", "Under Review", "In Progress", "Resolved", "Rejected", "Reopened")
@@ -95,6 +97,8 @@ def create(conn, user):
             (head.startswith(b"RIFF") and head[8:12] == b"WEBP")
         if not ok:
             return jsonify({"error": "Photo must be a PNG, JPG or WEBP image"}), 400
+        if photo_check.is_relevant(upload, category + ": " + description) is False:
+            return jsonify({"error": "Irrelevant image. Upload a photo of the issue."}), 400
         ext = {b"\x89": ".png", b"\xff": ".jpg", b"R": ".webp"}[head[:1]]
         os.makedirs(current_app.config["UPLOAD_DIR"], exist_ok=True)
         photo = secure_filename(uuid.uuid4().hex + ext)
@@ -128,6 +132,9 @@ def create(conn, user):
     if result:
         conn.execute("INSERT INTO complaint_events(complaint_id,kind,note,created_at) VALUES(?,?,?,?)",
                      (cid, "ai", ai.officer_note(result, [o["id"] for o in others], bool(photo)), ts))
+    if photo and not result:
+        conn.execute("INSERT INTO complaint_events(complaint_id,kind,note,created_at) VALUES(?,?,?,?)",
+                     (cid, "ai", "Photo NOT verified: the AI check was unavailable. Please check it yourself.", ts))
     for a in conn.execute("SELECT user_id FROM ward_assignments WHERE ward_id=?", (ward_id,)):
         zones.notify(conn, a["user_id"], "New complaint", "%s: %s" % (public_id, category), cid)
     if irrelevant:
