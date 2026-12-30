@@ -14,7 +14,8 @@ Reply with ONLY a JSON object with these keys:
 "category": the best one from the categories list
 "english": the full description in English (translate if needed)
 "duplicate_of": id of an open complaint about the same problem at the same place, else null
-"photo_matches": true, false, or null if there is no photo
+"photo_matches": null only if no photo is attached. Otherwise true ONLY if the photo visibly shows the
+  reported problem, else false (posters, cartoons, selfies and unrelated pictures are false)
 "photo_looks_ai": true, false, or null if there is no photo or you cannot tell"""
 
 
@@ -37,7 +38,7 @@ def analyse(description, category, location, categories, open_complaints, image=
     data = {"description": description, "chosen_category": category, "location": location,
             "categories": categories, "open_complaints": open_complaints}
     parts = [{"text": json.dumps(data, ensure_ascii=False)}]
-    if image and len(image) <= 3_500_000:  # larger photos are skipped
+    if image and len(image) <= 8 * 1024 * 1024:  # same as the upload limit
         parts.insert(0, {"inlineData": {"mimeType": media_type, "data": base64.b64encode(image).decode()}})
     try:
         text = _call(key, PROMPT, parts)
