@@ -13,29 +13,37 @@
   </section>
   <section class="auth-form">
     <div class="card auth-card">
-      <h2>Sign in</h2>
+      <label>Language / ಭಾಷೆ / भाषा<select id="lang"><option value="en">English</option><option value="kn">ಕನ್ನಡ</option><option value="hi">हिन्दी</option></select></label>
+      <h2 data-t="signin">Sign in</h2>
       <div class="segmented" role="tablist" aria-label="Choose your login">
-        <button role="tab" data-portal="CITIZEN" aria-selected="true">Citizen</button>
-        <button role="tab" data-portal="LOCAL_ADMIN" aria-selected="false">Ward officer</button>
-        <button role="tab" data-portal="HIGHER_ADMIN" aria-selected="false">City admin</button>
+        <button role="tab" data-t="citizen" data-portal="CITIZEN" aria-selected="true">Citizen</button>
+        <button role="tab" data-t="ward" data-portal="LOCAL_ADMIN" aria-selected="false">Ward officer</button>
+        <button role="tab" data-t="city" data-portal="HIGHER_ADMIN" aria-selected="false">City admin</button>
       </div>
       <p class="muted small" id="portalHint"></p>
       <form id="f" novalidate>
-        <label>Email<input type="email" id="email" autocomplete="username" required></label>
-        <label>Password<input type="password" id="pw" autocomplete="current-password" required></label>
-        <button class="btn primary" style="width:100%" id="go">Sign in</button>
+        <label><span data-t="email">Email</span><input type="email" id="email" autocomplete="username" required></label>
+        <label><span data-t="password">Password</span><input type="password" id="pw" autocomplete="current-password" required></label>
+        <button class="btn primary" style="width:100%" id="go" data-t="signin">Sign in</button>
         <p class="form-msg" id="msg" role="alert"></p>
       </form>
-      <p class="small" id="reg">New here? <a href="/register">Create a citizen account</a></p>
+      <p class="small" id="reg"><span data-t="new">New here?</span> <a href="/register" data-t="create">Create a citizen account</a></p>
     </div>
   </section>
 </div>
 {% endblock %}
 {% block scripts %}<script>
-const hints={CITIZEN:"Report problems and follow their progress.",LOCAL_ADMIN:"Resolve complaints in your assigned wards. Accounts are created by the city administration.",HIGHER_ADMIN:"Manage the whole city, red zones and officers."};
-let portal="CITIZEN";
-function pick(p){portal=p;$$("[data-portal]").forEach(b=>b.setAttribute("aria-selected",b.dataset.portal===p));$("#portalHint").textContent=hints[p];$("#reg").hidden=p!=="CITIZEN";}
-$$("[data-portal]").forEach(b=>b.onclick=()=>pick(b.dataset.portal));pick("CITIZEN");
+const T={
+en:{signin:"Sign in",citizen:"Citizen",ward:"Ward officer",city:"City admin",email:"Email",password:"Password",new:"New here?",create:"Create a citizen account",CITIZEN:"Report problems and follow their progress.",LOCAL_ADMIN:"Resolve complaints in your assigned wards. Accounts are created by the city administration.",HIGHER_ADMIN:"Manage the whole city, red zones and officers."},
+kn:{signin:"ಸೈನ್ ಇನ್",citizen:"ನಾಗರಿಕ",ward:"ವಾರ್ಡ್ ಅಧಿಕಾರಿ",city:"ನಗರ ನಿರ್ವಾಹಕ",email:"ಇಮೇಲ್",password:"ಪಾಸ್‌ವರ್ಡ್",new:"ಹೊಸಬರೇ?",create:"ನಾಗರಿಕ ಖಾತೆ ರಚಿಸಿ",CITIZEN:"ಸಮಸ್ಯೆಗಳನ್ನು ವರದಿ ಮಾಡಿ ಮತ್ತು ಪ್ರಗತಿ ನೋಡಿ.",LOCAL_ADMIN:"ನಿಮ್ಮ ವಾರ್ಡ್‌ಗಳ ದೂರುಗಳನ್ನು ಪರಿಹರಿಸಿ.",HIGHER_ADMIN:"ಇಡೀ ನಗರ ಮತ್ತು ಅಧಿಕಾರಿಗಳನ್ನು ನಿರ್ವಹಿಸಿ."},
+hi:{signin:"साइन इन",citizen:"नागरिक",ward:"वार्ड अधिकारी",city:"नगर प्रशासक",email:"ईमेल",password:"पासवर्ड",new:"नए हैं?",create:"नागरिक खाता बनाएँ",CITIZEN:"समस्याएँ दर्ज करें और उनकी प्रगति देखें।",LOCAL_ADMIN:"अपने वार्ड की शिकायतें हल करें।",HIGHER_ADMIN:"पूरे शहर और अधिकारियों का प्रबंधन करें।"}};
+let portal="CITIZEN",lang="en";
+try{lang=localStorage.getItem("lang")||"en"}catch(_){}
+if(!T[lang])lang="en";
+function pick(p){portal=p;$$("[data-portal]").forEach(b=>b.setAttribute("aria-selected",b.dataset.portal===p));$("#portalHint").textContent=T[lang][p];$("#reg").hidden=p!=="CITIZEN";}
+function translate(v){lang=v;try{localStorage.setItem("lang",v)}catch(_){}document.documentElement.lang=v;$$("[data-t]").forEach(e=>e.textContent=T[v][e.dataset.t]);pick(portal);}
+$("#lang").value=lang;$("#lang").onchange=e=>translate(e.target.value);translate(lang);
+$$("[data-portal]").forEach(b=>b.onclick=()=>pick(b.dataset.portal));
 $("#f").onsubmit=async e=>{e.preventDefault();const m=$("#msg"),b=$("#go");b.disabled=true;say(m,"Signing in...");
  try{const u=await api("/api/auth/login",{method:"POST",body:{email:$("#email").value,password:$("#pw").value,portal}});location.href=u.home}
  catch(err){say(m,err.message,"err")}finally{b.disabled=false}};

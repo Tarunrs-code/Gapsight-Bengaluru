@@ -43,8 +43,20 @@ async function boot(expectedRole) {
   }
   bell.addEventListener("click", async () => { menu.hidden = !menu.hidden; if (!menu.hidden) { await api("/api/notifications/read", { method: "POST" }); setTimeout(loadNotes, 1200); } });
   document.addEventListener("click", e => { if (!e.target.closest(".bell")) menu.hidden = true; });
+  if (me.role !== "CITIZEN") insights(me).catch(() => {});
   loadNotes().catch(() => {}); setInterval(() => loadNotes().catch(() => {}), 60000);
   return me;
+}
+
+/* ---------- AI ward summary + hotspot trends (officers) ---------- */
+async function insights(me) {
+  const [wards, hot] = await Promise.all([api("/api/wards"), api("/api/trends")]);
+  const mine = wards.filter(w => me.role === "HIGHER_ADMIN" || (me.wards || []).includes(w.ward_id));
+  const box = document.createElement("div"); box.className = "card"; box.style.marginTop = "18px";
+  box.innerHTML = `<h2>Ward summary (AI)</h2><select id="sWard">${mine.map(w => `<option value="${esc(w.ward_id)}">${esc(w.ward_name)}</option>`).join("")}</select> <button class="btn sm" id="sGo">Summarise</button><p id="sOut" style="white-space:pre-wrap"></p>
+    <h2>Rising hotspots (last 7 days)</h2>${hot.length ? hot.map(h => `<div class="stat-row"><span>${esc(h.ward_name)}: ${esc(h.category)}</span><b>${h.before} → ${h.recent}</b></div>`).join("") : `<p class="muted">Nothing rising.</p>`}`;
+  $("main").append(box);
+  $("#sGo").onclick = async () => { const out = $("#sOut"); out.textContent = "Working..."; try { out.textContent = (await api(`/api/wards/${$("#sWard").value}/summary`, { method: "POST" })).text; } catch (e) { out.textContent = e.message; } };
 }
 
 /* ---------- Bengaluru ward zone map ---------- */
@@ -135,12 +147,14 @@ async function openDrawer(publicId, me, onChange) {
       <div class="row"><label>Status<select id="uStatus">${STAT.map(s => `<option ${s === c.status ? "selected" : ""}>${s}</option>`).join("")}</select></label>
       <label>Priority<select id="uPrio">${["HIGH", "MEDIUM", "LOW"].map(s => `<option ${s === c.priority ? "selected" : ""}>${s}</option>`).join("")}</select></label></div>
       <label>Note to citizen <span class="hint">(required to resolve or reject)</span><textarea id="uNote"></textarea></label>
+      <button type="button" class="btn sm" id="uDraft">Draft with AI</button>
       <button class="btn primary" id="uSave">Save update</button>
       ${!c.escalated ? `<hr style="border:0;border-top:1px solid var(--line);margin:18px 0"><label>Reason to escalate to city administration<input type="text" id="eNote" placeholder="e.g. needs BESCOM / BWSSB / large budget"></label><button class="btn" id="eBtn">Escalate to city admin</button>` : ""}
       ${c.escalated && isCity ? `<hr style="border:0;border-top:1px solid var(--line);margin:18px 0"><button class="btn" id="rBtn">Return to ward officer</button>` : ""}
       <p class="form-msg" id="dMsg" role="status"></p>`;
     const msg = $("#dMsg", dr);
     const send = async (url, method, body, ok) => { try { await api(url, { method, body }); toast(ok); closeDrawer(); onChange && onChange(); } catch (e) { say(msg, e.message, "err"); } };
+    $("#uDraft", dr).onclick = async () => { say(msg, "Drafting..."); try { const d = await api("/api/complaints/" + encodeURIComponent(c.public_id) + "/draft", { method: "POST" }); $("#uNote", dr).value = d.text.slice(0, 1000); say(msg, "Check and edit before saving."); } catch (e) { say(msg, e.message, "err"); } };
     $("#uSave", dr).onclick = () => send("/api/complaints/" + encodeURIComponent(c.public_id), "PATCH", { status: $("#uStatus").value, priority: $("#uPrio").value, note: $("#uNote").value }, "Complaint updated");
     const e = $("#eBtn", dr); if (e) e.onclick = () => send("/api/complaints/" + encodeURIComponent(c.public_id) + "/escalation", "POST", { action: "escalate", note: $("#eNote").value }, "Escalated to city administration");
     const r = $("#rBtn", dr); if (r) r.onclick = () => send("/api/complaints/" + encodeURIComponent(c.public_id) + "/escalation", "POST", { action: "return", note: "" }, "Returned to ward officer");

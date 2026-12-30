@@ -6,7 +6,7 @@ from werkzeug.utils import secure_filename
 
 from backend.db import now
 from backend.routes.auth import assigned_wards, audit, login_required
-from backend.services import zones
+from backend.services import ai, zones
 from backend.services.triage import CATEGORIES, suggest_priority
 
 complaints_bp = Blueprint("complaints", __name__)
@@ -101,6 +101,19 @@ def create(conn, user):
         upload.save(os.path.join(current_app.config["UPLOAD_DIR"], photo))
 
     priority, hits = suggest_priority(description, category)
+    image = None
+    if photo:
+        with open(os.path.join(current_app.config["UPLOAD_DIR"], photo), "rb") as f:
+            image = f.read()
+    others = [{"id": r["public_id"], "text": r["description"][:300], "location": r["location_text"]}
+              for r in conn.execute("SELECT public_id,description,location_text FROM complaints WHERE ward_id=? "
+                                    "AND status IN ('Submitted','Under Review','In Progress','Reopened') "
+                                    "ORDER BY id DESC LIMIT 30", (ward_id,))]
+    media = {"png": "image/png", "jpg": "image/jpeg", "webp": "image/webp"}.get((photo or "").rsplit(".", 1)[-1])
+    result = ai.analyse(description, category, str(data.get("location_text", ""))[:250],
+                        CATEGORIES, others, image, media)
+    if result and result.get("priority") in PRIORITIES:
+        priority = result["priority"]  # otherwise the keyword rule stays
     ts, public_id = now(), "GS-" + uuid.uuid4().hex[:8].upper()
     cur = conn.execute(
         """INSERT INTO complaints(public_id,citizen_id,ward_id,category,description,location_text,lat,lng,photo,
@@ -110,6 +123,9 @@ def create(conn, user):
     cid = cur.lastrowid
     conn.execute("INSERT INTO complaint_events(complaint_id,actor_id,kind,to_status,note,created_at) VALUES(?,?,?,?,?,?)",
                  (cid, user["id"], "created", "Submitted", "Complaint submitted", ts))
+    if result:
+        conn.execute("INSERT INTO complaint_events(complaint_id,kind,note,created_at) VALUES(?,?,?,?)",
+                     (cid, "ai", ai.officer_note(result, [o["id"] for o in others], bool(photo)), ts))
     for a in conn.execute("SELECT user_id FROM ward_assignments WHERE ward_id=?", (ward_id,)):
         zones.notify(conn, a["user_id"], "New complaint", "%s: %s" % (public_id, category), cid)
     escalated = zones.refresh_ward(conn, ward_id)
@@ -179,6 +195,8 @@ def detail(conn, user, public_id):
         """SELECT e.kind,e.from_status,e.to_status,e.note,e.created_at,
            COALESCE(u.name,'System') AS actor FROM complaint_events e
            LEFT JOIN users u ON u.id=e.actor_id WHERE e.complaint_id=? ORDER BY e.id""", (c["id"],))]
+    if user["role"] == "CITIZEN":  # AI notes are for officers only
+        d["events"] = [e for e in d["events"] if e["kind"] != "ai"]
     return jsonify(d)
 
 
@@ -299,3 +317,50 @@ def mark_read(conn, user):
     conn.execute("UPDATE notifications SET is_read=1 WHERE user_id=?", (user["id"],))
     conn.commit()
     return jsonify({"ok": True})
+
+
+NO_AI = "AI is not available. Check GEMINI_API_KEY."
+
+
+@complaints_bp.post("/wards/<ward_id>/summary")
+@login_required(*ADMINS)
+def ward_summary(conn, user, ward_id):
+    if user["role"] == "LOCAL_ADMIN" and ward_id not in assigned_wards(conn, user["id"]):
+        return jsonify({"error": "That is not your ward"}), 403
+    rows = [dict(r) for r in conn.execute(
+        "SELECT public_id,category,priority,status,substr(description,1,300) AS text FROM complaints "
+        "WHERE ward_id=? AND status IN ('Submitted','Under Review','In Progress','Reopened') "
+        "ORDER BY id DESC LIMIT 40", (ward_id,))]
+    if not rows:
+        return jsonify({"text": "No open complaints in this ward."})
+    text = ai.write("Summarise these newest open complaints of one ward for an officer in under 120 words: "
+                    "main problems and what to handle first.", rows)
+    return jsonify({"text": text}) if text else (jsonify({"error": NO_AI}), 503)
+
+
+@complaints_bp.post("/complaints/<public_id>/draft")
+@login_required(*ADMINS)
+def draft(conn, user, public_id):
+    c = _fetch(conn, public_id)
+    if not c or not can_edit(conn, user, c):
+        return jsonify({"error": "Complaint not found or not yours to edit"}), 404
+    text = ai.write("Draft a short polite progress note to the citizen. Do not claim any work was done or "
+                    "promise a date.", {"category": c["category"], "description": c["description"], "status": c["status"]})
+    return jsonify({"text": text}) if text else (jsonify({"error": NO_AI}), 503)
+
+
+@complaints_bp.get("/trends")
+@login_required(*ADMINS)
+def trends(conn, user):
+    """Ward and category pairs with more reports in the last 7 days than the 7 before. Plain counting."""
+    rows = conn.execute(
+        "SELECT c.ward_id,w.ward_name,c.category,"
+        "SUM(c.created_at >= strftime('%Y-%m-%dT%H:%M:%S','now','localtime','-7 days')) AS recent,"
+        "SUM(c.created_at < strftime('%Y-%m-%dT%H:%M:%S','now','localtime','-7 days')) AS before "
+        "FROM complaints c JOIN wards w ON w.ward_id=c.ward_id "
+        "WHERE c.created_at >= strftime('%Y-%m-%dT%H:%M:%S','now','localtime','-14 days') "
+        "GROUP BY c.ward_id,c.category").fetchall()
+    mine = assigned_wards(conn, user["id"]) if user["role"] == "LOCAL_ADMIN" else None
+    up = [dict(r) for r in rows if r["recent"] >= 2 and r["recent"] > r["before"]
+          and (mine is None or r["ward_id"] in mine)]
+    return jsonify(sorted(up, key=lambda r: r["before"] - r["recent"])[:10])
