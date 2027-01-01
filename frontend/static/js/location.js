@@ -1,9 +1,13 @@
 /* Full address for citizens, Google Maps links for officers. */
 document.addEventListener("DOMContentLoaded", () => {
+  const PIN = '<svg viewBox="0 0 24 24" width="18" height="18" aria-hidden="true" style="vertical-align:-4px;margin-right:4px"><path fill="#ea4335" d="M12 2a7 7 0 0 0-7 7c0 5 7 13 7 13s7-8 7-13a7 7 0 0 0-7-7z"/><circle cx="12" cy="9" r="2.6" fill="#fff"/></svg>';
+  const svg = d => `<svg viewBox="0 0 24 24" width="18" height="18" aria-hidden="true" style="vertical-align:-4px;margin-right:6px" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">${d}</svg>`;
+  const SHARE = svg('<circle cx="18" cy="5" r="3"/><circle cx="6" cy="12" r="3"/><circle cx="18" cy="19" r="3"/><path d="M8.6 10.5l6.8-4M8.6 13.5l6.8 4"/>');
   const mapsUrl = q => "https://www.google.com/maps/search/?api=1&query=" + encodeURIComponent(q);
   const link = (url, text) => {
     const a = document.createElement("a");
     a.href = url; a.target = "_blank"; a.rel = "noopener"; a.textContent = text;
+    a.insertAdjacentHTML("afterbegin", PIN);
     a.title = "Open in Google Maps";
     a.onclick = e => e.stopPropagation();  // don't also open the complaint
     return a;
@@ -18,8 +22,8 @@ document.addEventListener("DOMContentLoaded", () => {
       <div class="row">${field("aRoad", "Road / street")}${field("aCircle", "Circle / landmark")}</div>
       <div class="row">${field("aArea", "Area")}${field("aCity", "City", 'value="Bengaluru"')}${field("aPin", "Pincode", 'inputmode="numeric"')}</div>
       <p class="small" id="aMap"></p><p class="small muted">Address lookup © OpenStreetMap contributors</p>`;
-    const old = document.getElementById("loc").closest("label");
-    old.before(box); old.hidden = true;
+    document.getElementById("gps").insertAdjacentHTML("afterbegin", PIN);
+    document.getElementById("loc").before(box);
     const val = id => document.getElementById(id).value.trim();
     const set = (id, v) => { document.getElementById(id).value = v || ""; };
 
@@ -29,7 +33,7 @@ document.addEventListener("DOMContentLoaded", () => {
       const lat = pick.lat, lng = pick.lng, key = lat + "," + lng;
       if (key === last) return;
       last = key;
-      document.getElementById("aMap").replaceChildren(link(mapsUrl(key), "🗺️ Check this spot on Google Maps"));
+      document.getElementById("aMap").replaceChildren(link(mapsUrl(key), "Check this spot on Google Maps"));
       ["aRoad", "aCircle", "aArea", "aPin"].forEach(id => set(id, ""));
       try {
         const r = await fetch(`https://nominatim.openstreetmap.org/reverse?format=jsonv2&accept-language=en&lat=${lat}&lon=${lng}`);
@@ -63,35 +67,34 @@ document.addEventListener("DOMContentLoaded", () => {
   const urlFor = c => mapsUrl(c.lat != null && c.lng != null ? c.lat + "," + c.lng : [c.location_text, c.ward_name, "Bengaluru"].filter(Boolean).join(", "));
 
   function addShare(div, c, url) {
-    const d = c.description.trim().replace(/\s+/g, " ");
+    const english = (document.getElementById("drawer").textContent.match(/In English:\s*([\s\S]+?)\s*Category:/) || [])[1];
+    const d = (english || c.description).trim().replace(/\s+/g, " ");
     const summary = d.length > 200 ? d.slice(0, 200).replace(/\s\S*$/, "") + "..." : d;
     const message = [
       "Hello,", "",
       `Please look into this ${c.priority.toLowerCase()} priority complaint (${c.public_id}) about ${c.category} in ${c.ward_name} ward.`, "",
       "Problem: " + summary,
-      c.location_text ? "Address: " + c.location_text : "",
+      "Address: " + [c.location_text, c.ward_name + " ward (" + c.ward_id + ")"].filter(Boolean).join(", "),
       "Location: " + url, "", "Thank you."
     ].filter((line, i, all) => line || all[i - 1]).join("\n");
 
     const btn = text => { const b = document.createElement("button"); b.type = "button"; b.className = "btn sm"; b.textContent = text; return b; };
-    const share = btn("📤 Share"), copy = btn("Copy message");
-    const wa = link("https://wa.me/?text=" + encodeURIComponent(message), "WhatsApp (text only)");
-    wa.title = "Send on WhatsApp"; wa.className = "btn sm";
+    const share = btn("Share"), copy = btn("Copy message");
     const row = document.createElement("div");
     row.className = "row"; row.style.marginTop = "8px";
-    row.append(share, wa, copy);
+    row.append(share);
     div.append(row);
-
     let file = null;  // fetched in advance: sharing must start straight from the tap
     const ready = !c.has_photo ? Promise.resolve() :
       fetch(`/api/complaints/${encodeURIComponent(c.public_id)}/photo`)
         .then(r => r.ok ? r.blob() : null)
         .then(b => { if (b) file = new File([b], `${c.public_id}.${b.type.split("/")[1] || "jpg"}`, { type: b.type }); })
         .catch(() => {});
+    const download = () => { const a = document.createElement("a"); a.href = URL.createObjectURL(file); a.download = file.name; a.click(); };
     share.disabled = true; share.textContent = "Preparing...";
-    ready.finally(() => { share.disabled = false; share.textContent = "📤 Share"; });
+    ready.finally(() => { share.disabled = false; share.innerHTML = SHARE + "Share"; });
 
-    copy.onclick = async () => { try { await navigator.clipboard.writeText(message); toast("Message copied"); } catch (_) { toast("Could not copy"); } };
+    copy.onclick = async () => { try { await navigator.clipboard.writeText(message); toast("Message copied"); return true; } catch (_) { window.prompt("Copy this message:", message); return false; } };
     share.onclick = async () => {
       const data = { text: message };
       if (file && navigator.canShare && navigator.canShare({ files: [file] })) data.files = [file];
@@ -99,9 +102,8 @@ document.addEventListener("DOMContentLoaded", () => {
         try { await navigator.share(data); if (file && !data.files) toast("This device could not attach the photo"); return; }
         catch (e) { if (e.name === "AbortError") return; }
       }
-      if (file) { const a = document.createElement("a"); a.href = URL.createObjectURL(file); a.download = file.name; a.click(); }
-      await copy.onclick();
-      toast(file ? "Photo downloaded and message copied: paste and attach in any app" : "Message copied: paste it in any app");
+      if (file) download();
+      if (await copy.onclick()) toast(file ? "Photo downloaded and message copied: paste and attach in any app" : "Message copied: paste it in any app");
     };
   }
 
@@ -112,15 +114,21 @@ document.addEventListener("DOMContentLoaded", () => {
     if (!rows.length && !id) return;
     rows.forEach(r => r.setAttribute("data-map", ""));
     if (rows.some(r => !cache.has(r.dataset.id)) || id) await load();
-    rows.forEach(r => { const c = cache.get(r.dataset.id); if (c) r.cells[0].append(" ", link(urlFor(c), "📍")); });
+    rows.forEach(r => { const c = cache.get(r.dataset.id); if (c) r.cells[0].append(" ", link(urlFor(c), "")); });
     const c = id && cache.get(id);
     if (c && !dr.querySelector(".mapbox")) {
       const div = document.createElement("div");
       div.className = "mapbox callout info";
-      const text = document.createElement("div");
-      text.textContent = [c.location_text, c.ward_name + " (" + c.ward_id + ")"].filter(Boolean).join(" | ");
-      div.append(text, link(urlFor(c), c.lat != null ? "🗺️ Open exact spot in Google Maps" : "🗺️ Search address in Google Maps"));
-      (dr.querySelector(".timeline") || dr.lastElementChild).before(div);
+      const head = document.createElement("h3");
+      head.textContent = "Full address";
+      div.append(head);
+      [["Address", c.location_text || "Not given by citizen"], ["Ward", `${c.ward_name} (${c.ward_id})`], ["City", "Bengaluru"]].forEach(([k, v]) => {
+        const p = document.createElement("p"), key = document.createElement("b");
+        p.style.margin = "4px 0"; key.textContent = k + ": "; p.append(key, v); div.append(p);
+      });
+      div.append(link(urlFor(c), c.lat != null ? "Open exact spot in Google Maps" : "Search address in Google Maps"));
+      const tl = dr.querySelector(".timeline");
+      ((tl && tl.previousElementSibling) || dr.lastElementChild).before(div);
       addShare(div, c, urlFor(c));
     }
   }

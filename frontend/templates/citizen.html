@@ -17,7 +17,7 @@
     </div>
     <datalist id="wardList"></datalist>
     <label>Describe the issue <span class="hint">(what, where, since when)</span><textarea id="desc" maxlength="2000" required></textarea></label>
-    <label>Landmark or street <span class="hint">(optional)</span><input type="text" id="loc" maxlength="250"></label>
+    <input type="hidden" id="loc">
     <label>Photo <span class="hint">(optional, PNG / JPG / WEBP, up to 8 MB)</span><input type="file" id="photo" accept="image/png,image/jpeg,image/webp"></label>
     <div class="row" style="align-items:center"><button class="btn primary" id="send">Submit complaint</button><button type="button" class="btn" id="gps">Use my location</button></div>
     <p class="form-msg" id="msg" role="alert"></p>
