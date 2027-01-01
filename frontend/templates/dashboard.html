@@ -1,0 +1,36 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Ward dashboard - GapSight Bengaluru</title>
+<link rel="stylesheet" href="/static/css/app.css">
+</head>
+<body>
+<main class="page">
+  <div class="page-head"><div><h1>How are Bengaluru's wards doing?</h1>
+    <p class="muted">Complaint totals from GapSight. No personal details. <a href="/">Sign in to report a problem</a></p></div></div>
+  <div class="kpis" id="kpis"></div>
+  <div class="card flush">
+    <div class="filters"><input type="search" id="q" placeholder="Find your ward" aria-label="Find your ward"></div>
+    <div class="table-wrap"><table><thead><tr><th>Ward</th><th>Open</th><th>Resolved</th><th>Citizen rating</th></tr></thead><tbody id="rows"></tbody></table></div>
+  </div>
+</main>
+<script>
+const $ = s => document.querySelector(s);
+const esc = v => String(v).replace(/[&<>"']/g, c => `&#${c.charCodeAt(0)};`);
+// Sample complaints are left out unless the address ends in ?demo=1
+fetch("/api/public/wards" + location.search).then(r => { if (!r.ok) throw new Error(); return r.json(); }).then(rows => {
+  const total = k => rows.reduce((n, r) => n + r[k], 0);
+  $("#kpis").innerHTML = [["Open complaints", total("open")], ["Resolved", total("resolved")], ["Wards with reports", rows.length]]
+    .map(([l, n]) => `<div class="kpi"><div class="n">${n}</div><div class="l">${l}</div></div>`).join("");
+  const draw = () => {
+    const q = $("#q").value.trim().toLowerCase();
+    const shown = rows.filter(r => r.ward_name.toLowerCase().includes(q));
+    $("#rows").innerHTML = shown.map(r => `<tr><td>${esc(r.ward_name)}</td><td>${r.open}</td><td>${r.resolved}</td><td>${r.ratings ? `${r.rating} / 5 (${r.ratings})` : "Not rated"}</td></tr>`).join("")
+      || `<tr><td colspan="4" class="empty">No reports to show.</td></tr>`;
+  };
+  $("#q").oninput = draw; draw();
+}).catch(() => { $("#rows").innerHTML = `<tr><td colspan="4" class="empty">Could not load the totals. Refresh the page.</td></tr>`; });
+</script>
+</body>
+</html>

@@ -26,6 +26,26 @@ def wards():
         conn.close()
 
 
+@city_bp.get("/public/wards")
+def public_wards():
+    """No login needed: totals per ward only, nothing about any person or single complaint."""
+    from backend.routes.auth import db
+    conn = db()
+    try:
+        rows = conn.execute(
+            """SELECT w.ward_id,w.ward_name,
+               SUM(c.status IN ('Submitted','Under Review','In Progress','Reopened')) AS open,
+               SUM(c.status='Resolved') AS resolved,
+               ROUND(AVG(c.rating),1) AS rating, COUNT(c.rating) AS ratings
+               FROM complaints c JOIN wards w ON w.ward_id=c.ward_id
+               WHERE c.is_demo=0 OR ?
+               GROUP BY w.ward_id ORDER BY open DESC, w.ward_name""",
+            (request.args.get("demo") == "1",))
+        return jsonify([dict(r) for r in rows])
+    finally:
+        conn.close()
+
+
 @city_bp.get("/wards/locate")
 @login_required("CITIZEN", *ADMINS)
 def locate(conn, user):

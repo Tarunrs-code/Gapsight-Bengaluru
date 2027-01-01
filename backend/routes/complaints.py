@@ -1,3 +1,4 @@
+import math
 import os
 import uuid
 
@@ -7,7 +8,7 @@ from werkzeug.utils import secure_filename
 
 from backend.db import now
 from backend.routes.auth import assigned_wards, audit, login_required
-from backend.services import ai, zones
+from backend.services import ai, deadlines, zones
 from backend.services.triage import CATEGORIES, suggest_priority
 from backend.services import photo_check
 
@@ -15,6 +16,7 @@ complaints_bp = Blueprint("complaints", __name__)
 STATUSES = ("Submitted", "Under Review", "In Progress", "Resolved", "Rejected", "Reopened")
 PRIORITIES = ("HIGH", "MEDIUM", "LOW")
 ADMINS = ("LOCAL_ADMIN", "HIGHER_ADMIN")
+NEARBY_METRES = 300
 
 
 def handler_of(c):
@@ -27,6 +29,10 @@ def shape_row(r, user, conn):
     d["can_edit"] = can_edit(conn, user, r)
     d["has_photo"] = bool(r["photo"])
     d.pop("photo", None)
+    d["has_after_photo"] = bool(r["after_photo"])
+    d.pop("after_photo", None)
+    d["overdue"] = deadlines.is_overdue(r)
+    d["supporters"] = conn.execute("SELECT COUNT(*) FROM complaint_supports WHERE complaint_id=?", (r["id"],)).fetchone()[0]
     if user["role"] != "HIGHER_ADMIN":
         d.pop("citizen_id", None)
         if user["role"] == "CITIZEN":
@@ -53,13 +59,26 @@ def can_view(conn, user, c):
 
 SELECT = """SELECT c.id,c.citizen_id,c.public_id,c.ward_id,w.ward_name,c.category,c.description,c.location_text,c.lat,c.lng,
     c.suggested_priority,c.priority,c.status,c.escalated,c.escalated_at,c.escalation_reason,c.resolution_note,
-    c.created_at,c.updated_at,c.resolved_at,c.photo,c.is_demo,u.name AS citizen_name
+    c.created_at,c.updated_at,c.resolved_at,c.photo,c.after_photo,c.due_at,c.rating,c.is_demo,u.name AS citizen_name
     FROM complaints c JOIN wards w ON w.ward_id=c.ward_id JOIN users u ON u.id=c.citizen_id"""
 
 
 @complaints_bp.get("/categories")
 def categories():
     return jsonify(CATEGORIES)
+
+
+def image_extension(upload):
+    """File extension for a real PNG, JPG or WEBP upload, else None."""
+    head = upload.stream.read(16)
+    upload.stream.seek(0)
+    if head.startswith(b"\x89PNG\r\n\x1a\n"):
+        return ".png"
+    if head.startswith(b"\xff\xd8\xff"):
+        return ".jpg"
+    if head.startswith(b"RIFF") and head[8:12] == b"WEBP":
+        return ".webp"
+    return None
 
 
 @complaints_bp.post("/complaints")
@@ -91,15 +110,11 @@ def create(conn, user):
     photo = None
     upload = request.files.get("photo")
     if upload and upload.filename:
-        head = upload.stream.read(16)
-        upload.stream.seek(0)
-        ok = head.startswith(b"\x89PNG\r\n\x1a\n") or head.startswith(b"\xff\xd8\xff") or \
-            (head.startswith(b"RIFF") and head[8:12] == b"WEBP")
-        if not ok:
+        ext = image_extension(upload)
+        if not ext:
             return jsonify({"error": "Photo must be a PNG, JPG or WEBP image"}), 400
         if photo_check.is_relevant(upload, category + ": " + description) is False:
             return jsonify({"error": "Irrelevant image. Upload a photo of the issue."}), 400
-        ext = {b"\x89": ".png", b"\xff": ".jpg", b"R": ".webp"}[head[:1]]
         os.makedirs(current_app.config["UPLOAD_DIR"], exist_ok=True)
         photo = secure_filename(uuid.uuid4().hex + ext)
         upload.save(os.path.join(current_app.config["UPLOAD_DIR"], photo))
@@ -121,9 +136,9 @@ def create(conn, user):
     ts, public_id = now(), "GS-" + uuid.uuid4().hex[:8].upper()
     cur = conn.execute(
         """INSERT INTO complaints(public_id,citizen_id,ward_id,category,description,location_text,lat,lng,photo,
-           suggested_priority,priority,created_at,updated_at) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?)""",
+           suggested_priority,priority,created_at,updated_at,due_at) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?)""",
         (public_id, user["id"], ward_id, category, description, str(data.get("location_text", ""))[:250],
-         lat, lng, photo, priority, priority, ts, ts))
+         lat, lng, photo, priority, priority, ts, ts, deadlines.due_at(conn, category)))
     cid = cur.lastrowid
     irrelevant = bool(photo and result and result.get("photo_matches") is False)
     reason = "Irrelevant photo: it does not show the reported problem (AI check)."
@@ -153,6 +168,7 @@ def create(conn, user):
 @complaints_bp.get("/complaints")
 @login_required("CITIZEN", *ADMINS)
 def list_complaints(conn, user):
+    deadlines.escalate_overdue(conn)
     where, params = [], []
     if user["role"] == "CITIZEN":
         where.append("c.citizen_id=?")
@@ -230,6 +246,8 @@ def update(conn, user, public_id):
         return jsonify({"error": "Invalid status or priority"}), 400
     if status in ("Resolved", "Rejected") and len(note) < 5:
         return jsonify({"error": "Add a short note explaining the resolution or rejection"}), 400
+    if status == "Resolved" and c["status"] != "Resolved" and not c["after_photo"]:
+        return jsonify({"error": "Upload an 'after' photo before marking this resolved"}), 400
     ts = now()
     resolved_at = ts if status == "Resolved" else None
     conn.execute("""UPDATE complaints SET status=?,priority=?,updated_at=?,resolved_at=?,
@@ -239,6 +257,11 @@ def update(conn, user, public_id):
         conn.execute("INSERT INTO complaint_events(complaint_id,actor_id,kind,from_status,to_status,note,created_at) VALUES(?,?,?,?,?,?,?)",
                      (c["id"], user["id"], "status", c["status"], status, note, ts))
         zones.notify(conn, c["citizen_id"], "Complaint update", "%s is now %s" % (c["public_id"], status), c["id"])
+        for s in conn.execute("SELECT user_id FROM complaint_supports WHERE complaint_id=?", (c["id"],)).fetchall():
+            zones.notify(conn, s["user_id"], "Complaint you support", "%s is now %s" % (c["public_id"], status))
+        if status == "Reopened":
+            conn.execute("UPDATE complaints SET due_at=?,after_photo=NULL,rating=NULL WHERE id=?",
+                         (deadlines.due_at(conn, c["category"]), c["id"]))
     if priority != c["priority"]:
         conn.execute("INSERT INTO complaint_events(complaint_id,actor_id,kind,note,created_at) VALUES(?,?,?,?,?)",
                      (c["id"], user["id"], "priority", "Priority changed %s -> %s" % (c["priority"], priority), ts))
@@ -275,6 +298,8 @@ def escalation(conn, user, public_id):
         if not c["escalated"]:
             return jsonify({"error": "Complaint is not escalated"}), 400
         conn.execute("UPDATE complaints SET escalated=0,escalated_at=NULL,escalation_reason=NULL,updated_at=? WHERE id=?", (ts, c["id"]))
+        # A fresh target time, otherwise an overdue complaint would bounce straight back.
+        conn.execute("UPDATE complaints SET due_at=? WHERE id=?", (deadlines.due_at(conn, c["category"]), c["id"]))
         kind = "returned"
         note = note or "Returned to ward officer"
     else:
@@ -296,7 +321,8 @@ def reopen(conn, user, public_id):
         return jsonify({"error": "Only resolved complaints can be reopened"}), 400
     note = str((request.get_json(silent=True) or {}).get("note", "")).strip()[:500] or "Citizen says the issue is not fixed"
     ts = now()
-    conn.execute("UPDATE complaints SET status='Reopened',resolved_at=NULL,updated_at=? WHERE id=?", (ts, c["id"]))
+    conn.execute("UPDATE complaints SET status='Reopened',resolved_at=NULL,after_photo=NULL,rating=NULL,due_at=?,updated_at=? WHERE id=?",
+                 (deadlines.due_at(conn, c["category"]), ts, c["id"]))
     conn.execute("INSERT INTO complaint_events(complaint_id,actor_id,kind,from_status,to_status,note,created_at) VALUES(?,?,?,?,?,?,?)",
                  (c["id"], user["id"], "status", "Resolved", "Reopened", note, ts))
     for a in conn.execute("SELECT user_id FROM ward_assignments WHERE ward_id=?", (c["ward_id"],)):
@@ -318,9 +344,130 @@ def photo(conn, user, public_id):
     return send_file(path, conditional=True)
 
 
+@complaints_bp.post("/complaints/<public_id>/after-photo")
+@login_required(*ADMINS)
+def upload_after_photo(conn, user, public_id):
+    c = _fetch(conn, public_id)
+    if not c or not can_edit(conn, user, c):
+        return jsonify({"error": "Complaint not found or not yours to edit"}), 404
+    if c["status"] not in zones.OPEN_STATUSES:
+        return jsonify({"error": "This complaint is already closed"}), 400
+    upload = request.files.get("photo")
+    ext = image_extension(upload) if upload and upload.filename else None
+    if not ext:
+        return jsonify({"error": "Choose a PNG, JPG or WEBP photo"}), 400
+    name = uuid.uuid4().hex + ext
+    os.makedirs(current_app.config["UPLOAD_DIR"], exist_ok=True)
+    upload.save(os.path.join(current_app.config["UPLOAD_DIR"], name))
+    ts = now()
+    conn.execute("UPDATE complaints SET after_photo=?,updated_at=? WHERE id=?", (name, ts, c["id"]))
+    conn.execute("INSERT INTO complaint_events(complaint_id,actor_id,kind,note,created_at) VALUES(?,?,?,?,?)",
+                 (c["id"], user["id"], "after photo", "Photo of the completed work uploaded", ts))
+    audit(conn, "complaint.after_photo", public_id)
+    conn.commit()
+    return jsonify({"ok": True})
+
+
+@complaints_bp.get("/complaints/<public_id>/after-photo")
+@login_required("CITIZEN", *ADMINS)
+def after_photo(conn, user, public_id):
+    c = _fetch(conn, public_id)
+    if not c or not can_view(conn, user, c) or not c["after_photo"]:
+        return jsonify({"error": "Not found"}), 404
+    path = os.path.join(current_app.config["UPLOAD_DIR"], os.path.basename(c["after_photo"]))
+    if not os.path.isfile(path):
+        return jsonify({"error": "Not found"}), 404
+    return send_file(path, conditional=True)
+
+
+def metres(lat1, lng1, lat2, lng2):
+    x = math.radians(lng2 - lng1) * math.cos(math.radians((lat1 + lat2) / 2))
+    return math.hypot(x, math.radians(lat2 - lat1)) * 6371000
+
+
+@complaints_bp.get("/complaints/nearby")
+@login_required("CITIZEN")
+def nearby(conn, user):
+    """Other people's open complaints. No names, descriptions or photos are shared."""
+    ward_id, category = request.args.get("ward_id", ""), request.args.get("category", "")
+    lat, lng = request.args.get("lat", type=float), request.args.get("lng", type=float)
+    rows = conn.execute(
+        """SELECT c.public_id,c.category,c.status,c.location_text,c.lat,c.lng,c.created_at,
+           (SELECT COUNT(*) FROM complaint_supports s WHERE s.complaint_id=c.id) AS supporters,
+           EXISTS(SELECT 1 FROM complaint_supports s WHERE s.complaint_id=c.id AND s.user_id=?) AS supported
+           FROM complaints c WHERE c.ward_id=? AND c.category=? AND c.citizen_id<>? AND c.status IN
+           ('Submitted','Under Review','In Progress','Reopened') ORDER BY c.id DESC LIMIT 100""",
+        (user["id"], ward_id, category, user["id"])).fetchall()
+    out = []
+    for r in rows:
+        d = dict(r)
+        d["distance"] = None
+        if None not in (lat, lng, r["lat"], r["lng"]):
+            d["distance"] = round(metres(lat, lng, r["lat"], r["lng"]))
+            if d["distance"] > NEARBY_METRES:
+                continue
+        del d["lat"], d["lng"]
+        out.append(d)
+    out.sort(key=lambda d: d["distance"] if d["distance"] is not None else NEARBY_METRES + 1)
+    return jsonify(out[:5])
+
+
+@complaints_bp.post("/complaints/<public_id>/support")
+@login_required("CITIZEN")
+def support(conn, user, public_id):
+    c = _fetch(conn, public_id)
+    if not c or c["status"] not in zones.OPEN_STATUSES:
+        return jsonify({"error": "That complaint is no longer open"}), 404
+    if c["citizen_id"] == user["id"]:
+        return jsonify({"error": "This is your own complaint"}), 400
+    conn.execute("INSERT OR IGNORE INTO complaint_supports(complaint_id,user_id,created_at) VALUES(?,?,?)",
+                 (c["id"], user["id"], now()))
+    conn.commit()
+    n = conn.execute("SELECT COUNT(*) FROM complaint_supports WHERE complaint_id=?", (c["id"],)).fetchone()[0]
+    return jsonify({"supporters": n})
+
+
+@complaints_bp.get("/deadlines")
+@login_required(*ADMINS)
+def get_deadlines(conn, user):
+    return jsonify({cat: deadlines.hours_for(conn, cat) for cat in CATEGORIES})
+
+
+@complaints_bp.put("/deadlines")
+@login_required("HIGHER_ADMIN")
+def put_deadlines(conn, user):
+    data = request.get_json(silent=True) or {}
+    if not data or any(k not in CATEGORIES or type(v) is not int or not 1 <= v <= 2160 for k, v in data.items()):
+        return jsonify({"error": "Each target must be a whole number of hours from 1 to 2160"}), 400
+    for cat, hours in data.items():
+        conn.execute("INSERT OR REPLACE INTO settings(key,value) VALUES(?,?)", ("sla:" + cat, str(hours)))
+    audit(conn, "deadlines.update", str(data))
+    conn.commit()
+    return jsonify({"ok": True})
+
+
+@complaints_bp.post("/complaints/<public_id>/rating")
+@login_required("CITIZEN")
+def rate(conn, user, public_id):
+    c = _fetch(conn, public_id)
+    if not c or not can_view(conn, user, c):
+        return jsonify({"error": "Complaint not found"}), 404
+    if c["status"] != "Resolved":
+        return jsonify({"error": "Only resolved complaints can be rated"}), 400
+    stars = (request.get_json(silent=True) or {}).get("stars")
+    if type(stars) is not int or not 1 <= stars <= 5:
+        return jsonify({"error": "Choose 1 to 5 stars"}), 400
+    conn.execute("UPDATE complaints SET rating=? WHERE id=?", (stars, c["id"]))
+    conn.execute("INSERT INTO complaint_events(complaint_id,actor_id,kind,note,created_at) VALUES(?,?,?,?,?)",
+                 (c["id"], user["id"], "rating", "Citizen confirmed the fix: %d of 5 stars" % stars, now()))
+    conn.commit()
+    return jsonify({"rating": stars})
+
+
 @complaints_bp.get("/notifications")
 @login_required("CITIZEN", *ADMINS)
 def notifications(conn, user):
+    deadlines.escalate_overdue(conn)  # pages poll this every minute
     rows = conn.execute("SELECT id,title,message,complaint_id,is_read,created_at FROM notifications WHERE user_id=? ORDER BY id DESC LIMIT 50", (user["id"],))
     return jsonify([dict(r) for r in rows])
 

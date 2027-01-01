@@ -6,6 +6,7 @@ from config import Config
 from backend.db import init_db
 from backend.routes.auth import ROLE_HOME, auth_bp, current_user
 from backend.routes.city import city_bp
+from backend.routes.extras import extras_bp
 from backend.routes.complaints import complaints_bp
 from backend.services.geo import WardIndex
 
@@ -22,6 +23,8 @@ def create_app(config=None):
     app.register_blueprint(auth_bp, url_prefix="/api/auth")
     app.register_blueprint(complaints_bp, url_prefix="/api")
     app.register_blueprint(city_bp, url_prefix="/api")
+
+    app.register_blueprint(extras_bp, url_prefix="/api")
 
     @app.before_request
     def same_origin():
@@ -46,6 +49,10 @@ def create_app(config=None):
     @app.get("/register")
     def register_page():
         return render_template("register.html")
+
+    @app.get("/dashboard")
+    def dashboard_page():
+        return render_template("dashboard.html")
 
     for path, role in PAGES.items():
         def view(path=path, role=role):

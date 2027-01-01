@@ -1,3 +1,5 @@
+import io
+
 import pytest
 from werkzeug.security import generate_password_hash
 
@@ -30,6 +32,71 @@ def file(c, ward="W001", text="Exposed wire hanging near school, danger to child
     return c.post("/api/complaints", json={"category": "Streetlights & electricity", "description": text, "ward_id": ward})
 
 
+def after_photo(c, pid):
+    return c.post("/api/complaints/%s/after-photo" % pid,
+                  data={"photo": (io.BytesIO(b"\x89PNG\r\n\x1a\n" + b"0" * 20), "a.png")})
+
+
+def test_resolving_needs_after_photo(ctx):
+    c, _ = login(ctx, "c@x.in")
+    pid = file(c).json["id"]
+    local, _ = login(ctx, "a@x.in")
+    body = {"status": "Resolved", "note": "Wire removed"}
+    assert local.patch("/api/complaints/" + pid, json=body).status_code == 400
+    assert after_photo(c, pid).status_code == 403
+    assert after_photo(local, pid).status_code == 200
+    assert local.patch("/api/complaints/" + pid, json=body).status_code == 200
+    assert c.get("/api/complaints/%s/after-photo" % pid).status_code == 200
+    assert c.post("/api/complaints/%s/reopen" % pid, json={}).json["has_after_photo"] is False
+
+
+def test_overdue_escalates_and_return_gives_new_deadline(ctx):
+    c, _ = login(ctx, "c@x.in")
+    pid = file(c).json["id"]
+    db = connect(ctx.config["DATABASE_PATH"])
+    db.execute("UPDATE complaints SET due_at='2000-01-01T00:00:00'")
+    db.commit(); db.close()
+    city, _ = login(ctx, "city@x.in")
+    row = city.get("/api/complaints").json[0]
+    assert row["escalated"] == 1 and row["overdue"]
+    city.post("/api/complaints/%s/escalation" % pid, json={"action": "return"})
+    row = city.get("/api/complaints").json[0]
+    assert row["escalated"] == 0 and not row["overdue"]
+    assert city.put("/api/deadlines", json={"Other": 0}).status_code == 400
+    assert city.put("/api/deadlines", json={"Other": 10}).status_code == 200
+    assert city.get("/api/deadlines").json["Other"] == 10
+
+
+def test_me_too(ctx):
+    c, _ = login(ctx, "c@x.in")
+    pid = file(c).json["id"]
+    other, _ = login(ctx, "d@x.in")
+    q = "/api/complaints/nearby?ward_id=W001&category=Streetlights %26 electricity"
+    rows = other.get(q).json
+    assert [r["public_id"] for r in rows] == [pid] and "description" not in rows[0]
+    assert c.get(q).json == []
+    assert c.post("/api/complaints/%s/support" % pid).status_code == 400
+    assert other.post("/api/complaints/%s/support" % pid).json["supporters"] == 1
+    assert other.post("/api/complaints/%s/support" % pid).json["supporters"] == 1
+    assert other.get("/api/complaints/" + pid).status_code == 404
+
+
+def test_rating_and_public_dashboard(ctx):
+    c, _ = login(ctx, "c@x.in")
+    pid = file(c).json["id"]
+    url = "/api/complaints/%s/rating" % pid
+    assert c.post(url, json={"stars": 4}).status_code == 400
+    local, _ = login(ctx, "a@x.in")
+    after_photo(local, pid)
+    local.patch("/api/complaints/" + pid, json={"status": "Resolved", "note": "Wire removed"})
+    assert c.post(url, json={"stars": 9}).status_code == 400
+    assert c.post(url, json={"stars": 4}).json["rating"] == 4
+    guest = ctx.test_client()
+    assert guest.get("/dashboard").status_code == 200
+    assert guest.get("/api/public/wards").json == [{"ward_id": "W001", "ward_name": ctx.wards.collection["features"][0]["properties"]["ward_name"],
+                                                    "open": 0, "resolved": 1, "rating": 4.0, "ratings": 1}]
+
+
 def test_portal_must_match_role(ctx):
     assert login(ctx, "c@x.in", "CITIZEN")[1].status_code == 200
     assert login(ctx, "c@x.in", "HIGHER_ADMIN")[1].status_code == 403
@@ -55,6 +122,7 @@ def test_zone_turns_red_and_escalates(ctx):
     assert len(rows) == 5 and all(x["escalated"] and not x["can_edit"] for x in rows)
     assert local.patch("/api/complaints/" + ids[0], json={"status": "In Progress"}).status_code == 403
     city, _ = login(ctx, "city@x.in")
+    assert after_photo(city, ids[0]).status_code == 200
     assert city.patch("/api/complaints/" + ids[0], json={"status": "Resolved", "note": "Fixed by BESCOM"}).status_code == 200
     z = city.get("/api/map/zones").json
     assert z["wards"]["W001"]["zone"] == "ORANGE" and z["wards"]["W001"]["open"] == 4

@@ -22,11 +22,28 @@ DEFAULT_SETTINGS = {
 }
 
 
+def _migrate(db):
+    """Add newer columns to a database created by an older version."""
+    from backend.services import deadlines  # here to avoid a circular import
+
+    have = {r["name"] for r in db.execute("PRAGMA table_info(complaints)")}
+    for column in ("due_at", "after_photo"):
+        if column not in have:
+            db.execute("ALTER TABLE complaints ADD COLUMN %s TEXT" % column)
+    if "rating" not in have:
+        db.execute("ALTER TABLE complaints ADD COLUMN rating INTEGER CHECK(rating BETWEEN 1 AND 5)")
+    # Older open complaints get a full target time from today, so they are not all escalated at once.
+    for r in db.execute("SELECT id,category FROM complaints WHERE due_at IS NULL AND status IN "
+                        "('Submitted','Under Review','In Progress','Reopened')").fetchall():
+        db.execute("UPDATE complaints SET due_at=? WHERE id=?", (deadlines.due_at(db, r["category"]), r["id"]))
+
+
 def init_db(app_config):
     os.makedirs(os.path.dirname(app_config["DATABASE_PATH"]), exist_ok=True)
     db = connect(app_config["DATABASE_PATH"])
     with open(os.path.join(os.path.dirname(__file__), "schema.sql")) as f:
         db.executescript(f.read())
+    _migrate(db)
     for key, value in DEFAULT_SETTINGS.items():
         db.execute("INSERT OR IGNORE INTO settings(key,value) VALUES(?,?)", (key, value))
     if db.execute("SELECT COUNT(*) FROM wards").fetchone()[0] == 0:

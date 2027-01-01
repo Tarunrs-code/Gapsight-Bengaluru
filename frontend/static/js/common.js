@@ -16,6 +16,7 @@ function say(el, msg, kind = "") { el.textContent = msg; el.className = "form-ms
 const fmtDate = s => s ? new Date(s).toLocaleString("en-IN", { day: "numeric", month: "short", hour: "2-digit", minute: "2-digit" }) : "";
 const badge = (v, label) => `<span class="badge b-${esc(String(v).replace(/\s+/g, "-"))}">${esc(label || v)}</span>`;
 const handlerBadge = c => c.escalated ? `<span class="badge b-city">City admin</span>` : `<span class="badge b-ward">Ward officer</span>`;
+const dueBadge = c => !c.due_at || ["Resolved", "Rejected"].includes(c.status) ? "" : c.overdue ? ` <span class="badge b-HIGH">Overdue</span>` : `<br><span class="muted small">Due ${fmtDate(c.due_at)}</span>`;
 const ZONE_LABEL = { GREEN: "Green", ORANGE: "Orange", RED: "Red" };
 const ZONE_COLOUR = { GREEN: "#2f9e5b", ORANGE: "#f0891f", RED: "#d4322b" };
 
@@ -117,7 +118,7 @@ class ZoneMap {
 function complaintTable(rows, { showWard = true } = {}) {
   if (!rows.length) return `<div class="empty">No complaints match these filters.</div>`;
   return `<div class="table-wrap"><table><thead><tr><th>ID</th>${showWard ? "<th>Ward</th>" : ""}<th>Issue</th><th>Priority</th><th>Status</th><th>Handled by</th><th>Reported</th></tr></thead><tbody>` +
-    rows.map(c => `<tr class="click" data-id="${esc(c.public_id)}" tabindex="0"><td><b>${esc(c.public_id)}</b>${c.is_demo ? ' <span class="badge b-Rejected">demo</span>' : ""}</td>${showWard ? `<td>${esc(c.ward_name)}<br><span class="muted small">${esc(c.ward_id)}</span></td>` : ""}<td><b>${esc(c.category)}</b><div class="clamp muted small">${esc(c.description)}</div></td><td>${badge(c.priority)}</td><td>${badge(c.status)}${c.status === "Rejected" && (c.resolution_note || "").startsWith("Irrelevant photo") ? '<br><span class="small">Irrelevant photo</span>' : ""}</td><td>${handlerBadge(c)}</td><td class="small">${fmtDate(c.created_at)}</td></tr>`).join("") + `</tbody></table></div>`;
+    rows.map(c => `<tr class="click" data-id="${esc(c.public_id)}" tabindex="0"><td><b>${esc(c.public_id)}</b>${c.is_demo ? ' <span class="badge b-Rejected">demo</span>' : ""}</td>${showWard ? `<td>${esc(c.ward_name)}<br><span class="muted small">${esc(c.ward_id)}</span></td>` : ""}<td><b>${esc(c.category)}</b><div class="clamp muted small">${esc(c.description)}</div>${c.supporters ? `<span class="small">${c.supporters} more affected</span>` : ""}</td><td>${badge(c.priority)}</td><td>${badge(c.status)}${dueBadge(c)}${c.status === "Rejected" && (c.resolution_note || "").startsWith("Irrelevant photo") ? '<br><span class="small">Irrelevant photo</span>' : ""}</td><td>${handlerBadge(c)}</td><td class="small">${fmtDate(c.created_at)}</td></tr>`).join("") + `</tbody></table></div>`;
 }
 function bindRows(root, open) {
   $$("tr.click", root).forEach(tr => { tr.addEventListener("click", () => open(tr.dataset.id)); tr.addEventListener("keydown", e => { if (e.key === "Enter") open(tr.dataset.id); }); });
@@ -163,6 +164,7 @@ async function openDrawer(publicId, me, onChange) {
   }
   scrim.hidden = false; dr.hidden = false; $("#dClose").focus();
   $("#dClose").onclick = closeDrawer; scrim.onclick = closeDrawer;
+  document.dispatchEvent(new CustomEvent("drawer", { detail: { c, me, onChange } }));
 }
 function closeDrawer() { $("#scrim").hidden = true; $("#drawer").hidden = true; }
 document.addEventListener("keydown", e => { if (e.key === "Escape" && $("#drawer") && !$("#drawer").hidden) closeDrawer(); });

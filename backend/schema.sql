@@ -48,7 +48,18 @@ CREATE TABLE IF NOT EXISTS complaints (
     is_demo INTEGER NOT NULL DEFAULT 0,
     created_at TEXT NOT NULL,
     updated_at TEXT NOT NULL,
-    resolved_at TEXT
+    resolved_at TEXT,
+    due_at TEXT,
+    after_photo TEXT,
+    rating INTEGER CHECK(rating BETWEEN 1 AND 5)
+);
+
+-- Citizens who said "Me too" on someone else's complaint.
+CREATE TABLE IF NOT EXISTS complaint_supports (
+    complaint_id INTEGER NOT NULL REFERENCES complaints(id) ON DELETE CASCADE,
+    user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+    created_at TEXT NOT NULL,
+    PRIMARY KEY (complaint_id, user_id)
 );
 CREATE INDEX IF NOT EXISTS idx_complaints_ward ON complaints(ward_id, status);
 CREATE INDEX IF NOT EXISTS idx_complaints_citizen ON complaints(citizen_id);
